@@ -4,6 +4,7 @@ import {
   type CalendarBlock,
   type ConnectorToken,
   type DeskConnection,
+  type DeskGate,
   type DeskHandled,
   type DeskPatch,
   type Device,
@@ -28,6 +29,7 @@ interface UserData {
   tokens: Map<string, ConnectorToken>;
   desk: { row: DeskConnection; key_cipher: string } | null;
   handled: Map<string, DeskHandled>;
+  gate: DeskGate | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -87,6 +89,7 @@ export class MemoryStore implements Store {
         tokens: new Map(),
         desk: null,
         handled: new Map(),
+        gate: null,
       };
       this.users.set(userId, d);
     }
@@ -221,6 +224,10 @@ export class MemoryStore implements Store {
     return true;
   }
 
+  async countMessages(userId: string, opts: { role: 'user' | 'assistant'; origin: StoredMessage['origin']; from: string; to: string }) {
+    return this.u(userId).messages.filter((m) => m.role === opts.role && m.origin === opts.origin && m.created_at >= opts.from && m.created_at < opts.to).length;
+  }
+
   async replaceCalendarDay(userId: string, day: string, blocks: CalendarBlock[], _syncedAt: string) {
     const d = this.u(userId);
     if (blocks.length === 0) d.calendar.delete(day);
@@ -322,6 +329,12 @@ export class MemoryStore implements Store {
     if (d.handled.has(row.ref)) return false;
     d.handled.set(row.ref, clone(row));
     return true;
+  }
+  async getDeskGate(userId: string) {
+    return clone(this.u(userId).gate ?? { refused_at: [], busy_until: null });
+  }
+  async putDeskGate(userId: string, gate: DeskGate) {
+    this.u(userId).gate = { refused_at: [...gate.refused_at], busy_until: gate.busy_until };
   }
 }
 

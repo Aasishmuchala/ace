@@ -121,12 +121,35 @@ export interface DeskHandled {
   created_at: string;
 }
 
-/** Thrown by a store when a write would break an item constraint of 4.2 or a unique key. */
-export class ConstraintError extends Error {
-  constructor(message: string) {
+/**
+ * A failed read or write in the store. `method` is the Store method and `code` the database's error code
+ * (SQLSTATE), when there is one; the message is for tests only and never leaves the server.
+ */
+export class StoreError extends Error {
+  constructor(
+    message: string,
+    public method?: string,
+    public code?: string,
+  ) {
     super(message);
+    this.name = 'StoreError';
+  }
+}
+
+/** Thrown by a store when a write would break an item constraint of 4.2 or a unique key. */
+export class ConstraintError extends StoreError {
+  constructor(message: string, method?: string, code?: string) {
+    super(message, method, code);
     this.name = 'ConstraintError';
   }
+}
+
+/** Refused desk connects of one user and the wait a 429 asked for (`desk_gate`, migration 0005). */
+export interface DeskGate {
+  /** When the desk refused a key during connect; only the last 10 minutes matter. */
+  refused_at: string[];
+  /** No connect before this time (a 429 during connect). */
+  busy_until: string | null;
 }
 
 export interface Store {
@@ -156,6 +179,8 @@ export interface Store {
   listMessages(userId: string, opts: { before?: string; limit: number }): Promise<{ messages: StoredMessage[]; has_more: boolean }>;
   /** Unique per (origin, day). Returns false when it already exists. */
   insertDailyMessage(userId: string, msg: NewMessage & { day: string }): Promise<boolean>;
+  /** How many messages of this role and origin were created in `[from, to)` (ISO times). */
+  countMessages(userId: string, opts: { role: 'user' | 'assistant'; origin: MessageOrigin; from: string; to: string }): Promise<number>;
 
   // calendar (no rows for a day means the calendar is unknown for it)
   replaceCalendarDay(userId: string, day: string, blocks: CalendarBlock[], syncedAt: string): Promise<void>;
@@ -185,4 +210,8 @@ export interface Store {
   listHandled(userId: string): Promise<DeskHandled[]>;
   /** False when the ref is already handled (the first outcome stays). */
   putHandled(userId: string, row: DeskHandled): Promise<boolean>;
+  /** The connect gate; a user without a row reads as no refusals and no wait. */
+  getDeskGate(userId: string): Promise<DeskGate>;
+  /** Replaces the user's connect gate. */
+  putDeskGate(userId: string, gate: DeskGate): Promise<void>;
 }
