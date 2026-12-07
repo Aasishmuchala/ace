@@ -1,0 +1,60 @@
+{
+  "today": "2026-12-07",
+  "counts": {
+    "projects": 4,
+    "on_time": 3,
+    "late": 1,
+    "waiting_on_client": 2,
+    "changes_open": 3,
+    "invoices_to_chase": 1
+  },
+  "projects": [
+    {
+      "id": "p1",
+      "code": "STH-26-015",
+      "name": "The Banyan Residences",
+      "client_name": "Banyan Developers",
+      "stage": "production",
+      "tasks_done": 6,
+      "tasks_total": 14,
+      "percent_done": 43,
+      "deliverables_approved": 1,
+      "deliverables_total": 3,
+      "delivery": "30 Dec 2026",
+      "forecast": "3 days late",
+      "late": true,
+      "late_days": 3,
+      "on_time": false,
+      "waiting": "Studio: 8 tasks open",
+      "waiting_on_client": false
+    }
+  ],
+  "deadlines": {
+    "late": [
+      {
+        "id": "m0",
+        "project_code": "STH-26-015",
+        "project_name": "The Banyan Residences",
+        "name": "Concept sign-off",
+        "due_on": "2026-12-04",
+        "words": "3 days late",
+        "tasks_done": 1,
+        "tasks_total": 2
+      }
+    ],
+    "week": [
+      {
+        "id": "m1",
+        "project_code": "STH-26-015",
+        "project_name": "The Banyan Residences",
+        "name": "Still renders",
+        "due_on": "2026-12-11",
+        "words": "In 4 days",
+        "tasks_done": 2,
+        "tasks_total": 5
+      }
+    ],
+    "next": [],
+    "later": []
+  }
+}

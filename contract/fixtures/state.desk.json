@@ -1,0 +1,438 @@
+{
+  "now": "2026-12-07T02:30:00.000Z",
+  "today": "2026-12-07",
+  "header": {
+    "date_label": "Mon · 7 Dec",
+    "time_label": "Mon · 08:00"
+  },
+  "brief": {
+    "greeting": "Good morning, Aasish",
+    "count": 3,
+    "count_caption": "need you\ntoday",
+    "summary": "Two wait on your yes. One to chase.",
+    "day": {
+      "calendar_known": true,
+      "free_minutes": 100,
+      "free_label": "1 h 40 m",
+      "segments": [
+        {
+          "minutes": 60,
+          "free": false
+        },
+        {
+          "minutes": 40,
+          "free": true
+        },
+        {
+          "minutes": 200,
+          "free": false
+        },
+        {
+          "minutes": 30,
+          "free": true
+        },
+        {
+          "minutes": 210,
+          "free": false
+        },
+        {
+          "minutes": 30,
+          "free": true
+        },
+        {
+          "minutes": 150,
+          "free": false
+        }
+      ],
+      "tick_labels": [
+        "8",
+        "12",
+        "4",
+        "8"
+      ],
+      "needed_minutes": 180,
+      "line_accent": "Three need 3 h.",
+      "line_rest": "Move the bank call?",
+      "buttons": [
+        {
+          "id": "day:move:item-bank-call",
+          "label": "Move it",
+          "style": "primary",
+          "icon": null,
+          "action": {
+            "type": "op",
+            "op": "schedule",
+            "args": {
+              "item_id": "item-bank-call",
+              "day": "tomorrow"
+            }
+          }
+        },
+        {
+          "id": "day:keep",
+          "label": "Keep",
+          "style": "outline",
+          "icon": null,
+          "action": {
+            "type": "op",
+            "op": "dismiss_suggestion",
+            "args": {}
+          }
+        }
+      ]
+    },
+    "choices": [],
+    "close": null,
+    "rows": [
+      {
+        "item_id": "item-hire-editor",
+        "kind": "decide",
+        "label": "Decide",
+        "label_detail": "3 days",
+        "detail_accent": true,
+        "title": "Hire a second editor",
+        "buttons": [
+          {
+            "id": "decide:yes:item-hire-editor",
+            "label": "Yes",
+            "style": "primary",
+            "icon": null,
+            "action": {
+              "type": "op",
+              "op": "decide",
+              "args": {
+                "item_id": "item-hire-editor",
+                "decision": "yes"
+              }
+            }
+          },
+          {
+            "id": "decide:no:item-hire-editor",
+            "label": "No",
+            "style": "outline",
+            "icon": null,
+            "action": {
+              "type": "op",
+              "op": "decide",
+              "args": {
+                "item_id": "item-hire-editor",
+                "decision": "no"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "item_id": "item-january-budget",
+        "kind": "decide",
+        "label": "Decide",
+        "label_detail": "1 day",
+        "detail_accent": false,
+        "title": "Approve the January budget",
+        "buttons": [
+          {
+            "id": "decide:yes:item-january-budget",
+            "label": "Yes",
+            "style": "primary",
+            "icon": null,
+            "action": {
+              "type": "op",
+              "op": "decide",
+              "args": {
+                "item_id": "item-january-budget",
+                "decision": "yes"
+              }
+            }
+          },
+          {
+            "id": "decide:no:item-january-budget",
+            "label": "No",
+            "style": "outline",
+            "icon": null,
+            "action": {
+              "type": "op",
+              "op": "decide",
+              "args": {
+                "item_id": "item-january-budget",
+                "decision": "no"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "item_id": "item-client-invoice",
+        "kind": "chase",
+        "label": "Chase",
+        "label_detail": "Today",
+        "detail_accent": true,
+        "title": "Ravi · client invoice",
+        "buttons": [
+          {
+            "id": "chase:item-client-invoice",
+            "label": "WhatsApp",
+            "style": "outline",
+            "icon": "send",
+            "action": {
+              "type": "open_url",
+              "url": "https://wa.me/919812345678?text=Hi%20Ravi%2C%20a%20quick%20reminder%20on%20the%20client%20invoice.%20It%20is%20due%20today.%20Can%20you%20send%20it%20across%3F",
+              "then": {
+                "op": "log_chase",
+                "args": {
+                  "item_id": "item-client-invoice"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "desk": {
+      "connected": true,
+      "status": "ok",
+      "label": "Your desk",
+      "line_accent": "One project late.",
+      "line_rest": "Two wait on a client.",
+      "stats": [
+        {
+          "value": "4",
+          "label": "Projects",
+          "accent": false
+        },
+        {
+          "value": "1",
+          "label": "Late",
+          "accent": true
+        },
+        {
+          "value": "3",
+          "label": "Changes open",
+          "accent": false
+        },
+        {
+          "value": "1",
+          "label": "Invoices to chase",
+          "accent": true
+        }
+      ],
+      "rows": [
+        {
+          "label": "The Banyan Residences",
+          "value": "Still renders · In 4 days",
+          "accent": false
+        }
+      ],
+      "more_label": null,
+      "suggestions": [],
+      "source": "Sthyra Desk · just now",
+      "connect_label": null,
+      "buttons": []
+    }
+  },
+  "today_screen": {
+    "title": "Three things.",
+    "subtitle": "The rest is handed off.",
+    "progress_label": "0 of 3 done",
+    "items": [
+      {
+        "item_id": "item-final-cut",
+        "slot": 1,
+        "number_label": "01",
+        "title": "Approve the final cut",
+        "detail": "1 h · before noon",
+        "done": false
+      },
+      {
+        "item_id": "item-client-contract",
+        "slot": 2,
+        "number_label": "02",
+        "title": "Sign the client contract",
+        "detail": "30 min · after lunch",
+        "done": false
+      },
+      {
+        "item_id": "item-bank-call",
+        "slot": 3,
+        "number_label": "03",
+        "title": "Bank call about the loan",
+        "detail": "1 h 30 min · by five",
+        "done": false
+      }
+    ],
+    "all_done": false,
+    "closed_label": "All three done. The day is closed.",
+    "tiles": {
+      "decisions": {
+        "count": 2,
+        "note": "Oldest waits 3 days",
+        "note_accent": true
+      },
+      "chase": {
+        "count": 1,
+        "note": "Ravi, today",
+        "note_accent": false
+      }
+    },
+    "can_day_change": true
+  },
+  "people_screen": {
+    "title": "Who owes what.",
+    "owed_to_you": 5,
+    "you_owe": 4,
+    "people": [
+      {
+        "person_id": "person-ravi",
+        "name": "Ravi",
+        "initial": "R",
+        "summary": "Owes you 2 · you owe 1",
+        "owes_you_count": 2,
+        "you_owe_count": 1,
+        "owes_you": [
+          {
+            "item_id": "item-client-invoice",
+            "title": "Client invoice",
+            "due_label": "Today",
+            "due_accent": true
+          },
+          {
+            "item_id": "item-site-photos",
+            "title": "Site photos",
+            "due_label": "Thu",
+            "due_accent": false
+          }
+        ],
+        "you_owe": [
+          {
+            "item_id": "item-reel-feedback",
+            "title": "Feedback on the reel",
+            "due_label": "Fri",
+            "due_accent": false
+          }
+        ],
+        "chase_button": {
+          "id": "chase:item-client-invoice",
+          "label": "",
+          "style": "primary",
+          "icon": "send",
+          "action": {
+            "type": "open_url",
+            "url": "https://wa.me/919812345678?text=Hi%20Ravi%2C%20a%20quick%20reminder%20on%20the%20client%20invoice.%20It%20is%20due%20today.%20Can%20you%20send%20it%20across%3F",
+            "then": {
+              "op": "log_chase",
+              "args": {
+                "item_id": "item-client-invoice"
+              }
+            }
+          }
+        }
+      },
+      {
+        "person_id": "person-priya",
+        "name": "Priya",
+        "initial": "P",
+        "summary": "Owes you 1 · you owe 2",
+        "owes_you_count": 1,
+        "you_owe_count": 2,
+        "owes_you": [
+          {
+            "item_id": "item-reel-captions",
+            "title": "Reel captions",
+            "due_label": "Wed",
+            "due_accent": false
+          }
+        ],
+        "you_owe": [
+          {
+            "item_id": "item-review-script",
+            "title": "Review the script",
+            "due_label": "Wed",
+            "due_accent": false
+          },
+          {
+            "item_id": "item-january-budget",
+            "title": "Approve the January budget",
+            "due_label": "",
+            "due_accent": false
+          }
+        ],
+        "chase_button": {
+          "id": "chase:item-reel-captions",
+          "label": "",
+          "style": "primary",
+          "icon": "send",
+          "action": {
+            "type": "open_url",
+            "url": "https://wa.me/?text=Hi%20Priya%2C%20checking%20in%20on%20the%20reel%20captions%2C%20due%20Wed%209%20Dec.%20Is%20it%20on%20track%3F",
+            "then": {
+              "op": "log_chase",
+              "args": {
+                "item_id": "item-reel-captions"
+              }
+            }
+          }
+        }
+      },
+      {
+        "person_id": "person-arun",
+        "name": "Arun",
+        "initial": "A",
+        "summary": "Owes you 2 · you owe 0",
+        "owes_you_count": 2,
+        "you_owe_count": 0,
+        "owes_you": [
+          {
+            "item_id": "item-render-quote",
+            "title": "Render farm quote",
+            "due_label": "Thu",
+            "due_accent": false
+          },
+          {
+            "item_id": "item-vendor-list",
+            "title": "Vendor list",
+            "due_label": "Fri",
+            "due_accent": false
+          }
+        ],
+        "you_owe": [],
+        "chase_button": {
+          "id": "chase:item-render-quote",
+          "label": "",
+          "style": "primary",
+          "icon": "send",
+          "action": {
+            "type": "open_url",
+            "url": "https://wa.me/?text=Hi%20Arun%2C%20checking%20in%20on%20the%20render%20farm%20quote%2C%20due%20Thu%2010%20Dec.%20Is%20it%20on%20track%3F",
+            "then": {
+              "op": "log_chase",
+              "args": {
+                "item_id": "item-render-quote"
+              }
+            }
+          }
+        }
+      },
+      {
+        "person_id": "person-meera",
+        "name": "Meera",
+        "initial": "M",
+        "summary": "Owes you 0 · you owe 1",
+        "owes_you_count": 0,
+        "you_owe_count": 1,
+        "owes_you": [],
+        "you_owe": [
+          {
+            "item_id": "item-reference-letter",
+            "title": "Reference letter",
+            "due_label": "Sat",
+            "due_accent": false
+          }
+        ],
+        "chase_button": null
+      }
+    ]
+  },
+  "later_count": 3,
+  "profile": {
+    "display_name": "Aasish"
+  }
+}
