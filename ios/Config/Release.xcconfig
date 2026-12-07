@@ -1,0 +1,4 @@
+#include "Shared.xcconfig"
+
+ACE_BASE_URL = $(ACE_BASE_URL_PROD)
+ACE_ALLOW_LOCAL_NETWORKING = NO

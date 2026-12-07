@@ -1,0 +1,138 @@
+import Foundation
+
+/// Talks to the ACE server over HTTPS (or `http://localhost:4127` in simulator debug builds).
+/// The bearer comes from an injected async token provider (the session store), asked on every request.
+public final class LiveAPI: ACEAPI {
+    public typealias TokenProvider = @Sendable () async throws -> String
+
+    public let baseURL: URL
+    private let session: URLSession
+    private let token: TokenProvider
+    /// Sent as `x-ace-now` (memory mode only; the server ignores it in production).
+    private let now: String?
+
+    public init(baseURL: URL, session: URLSession = .shared, now: String? = nil, token: @escaping TokenProvider) {
+        self.baseURL = baseURL
+        self.session = session
+        self.now = now
+        self.token = token
+    }
+
+    // MARK: ACEAPI
+
+    public func state() async throws -> ACEState {
+        try await request("GET", "api/state")
+    }
+
+    public func action(_ call: OpCall) async throws -> ActionResponse {
+        try await request("POST", "api/action", body: call)
+    }
+
+    public func send(text: String) async throws -> AssistantResponse {
+        try await request("POST", "api/assistant", body: ["text": text])
+    }
+
+    public func messages(before: String?, limit: Int) async throws -> MessagesPage {
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before { query.append(URLQueryItem(name: "before", value: before)) }
+        return try await request("GET", "api/messages", query: query)
+    }
+
+    public func putCalendar(days: [CalendarDay]) async throws -> ACEState {
+        let response: StateResponse = try await request("PUT", "api/calendar", body: ["days": days])
+        return response.state
+    }
+
+    public func registerDevice(apnsToken: String, env: DeviceEnvironment) async throws {
+        let _: Ack = try await request("POST", "api/devices", body: DeviceBody(apnsToken: apnsToken, env: env))
+    }
+
+    public func unregisterDevice(apnsToken: String, env: DeviceEnvironment) async throws {
+        let _: Ack = try await request("DELETE", "api/devices", body: DeviceBody(apnsToken: apnsToken, env: env))
+    }
+
+    public func createConnectorToken(label: String) async throws -> ConnectorTokenCreated {
+        try await request("POST", "api/connector/token", body: ["label": label])
+    }
+
+    public func connectorTokens() async throws -> [ConnectorTokenInfo] {
+        try await request("GET", "api/connector/tokens")
+    }
+
+    public func revokeConnectorToken(id: String) async throws {
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: Ack = try await request("DELETE", "api/connector/token/\(escaped)")
+    }
+
+    // MARK: Transport
+
+    struct Ack: Decodable {}
+
+    struct DeviceBody: Encodable {
+        var apnsToken: String
+        var env: DeviceEnvironment
+        enum CodingKeys: String, CodingKey {
+            case env
+            case apnsToken = "apns_token"
+        }
+    }
+
+    /// Builds the request; `internal` so tests can check headers and paths.
+    func makeRequest(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data?) async throws
+        -> URLRequest {
+        var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        if !query.isEmpty { components.queryItems = query }
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = method
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let bearer: String
+        do {
+            bearer = try await token()
+        } catch let error as ACEAPIError {
+            throw error
+        } catch {
+            throw ACEAPIError(status: 401, code: "unauthorized", message: "Signed out.")
+        }
+        req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        if let now { req.setValue(now, forHTTPHeaderField: "x-ace-now") }
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return req
+    }
+
+    private func request<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> T {
+        try await perform(makeRequest(method, path, query: query, body: nil))
+    }
+
+    private func request<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B) async throws -> T {
+        let data: Data
+        do {
+            data = try ACEJSON.encoder().encode(body)
+        } catch {
+            throw ACEAPIError(status: 0, code: "bad_request", message: "Could not encode the request.")
+        }
+        return try await perform(makeRequest(method, path, body: data))
+    }
+
+    private func perform<T: Decodable>(_ req: URLRequest) async throws -> T {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw ACEAPIError.network("Could not reach ACE.")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw ACEAPIError.from(status: status, data: data)
+        }
+        do {
+            return try ACEJSON.decoder().decode(T.self, from: data)
+        } catch {
+            throw ACEAPIError(status: status, code: "decoding", message: "The answer did not match the contract.")
+        }
+    }
+}

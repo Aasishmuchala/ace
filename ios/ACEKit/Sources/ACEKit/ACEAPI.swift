@@ -1,0 +1,36 @@
+import Foundation
+
+/// Everything the app asks of the server (contract 4.4). Implemented by `LiveAPI` (HTTP) and `FixtureAPI`
+/// (bundled JSON, no network). Every method throws `ACEAPIError`.
+///
+/// Implementations must be `Sendable`: the app model is main-actor isolated and awaits these calls,
+/// so an implementation is an actor (FixtureAPI) or an immutable final class (LiveAPI).
+public protocol ACEAPI: Sendable {
+    /// `GET /api/state`
+    func state() async throws -> ACEState
+    /// `POST /api/action {op, args}`
+    func action(_ call: OpCall) async throws -> ActionResponse
+    /// `POST /api/assistant {text}`
+    func send(text: String) async throws -> AssistantResponse
+    /// `GET /api/messages?before=&limit=`; `before` is a message's `created_at`; nil gives the newest page.
+    func messages(before: String?, limit: Int) async throws -> MessagesPage
+    /// `PUT /api/calendar`; replaces the blocks of each listed day.
+    func putCalendar(days: [CalendarDay]) async throws -> ACEState
+    /// `POST /api/devices`
+    func registerDevice(apnsToken: String, env: DeviceEnvironment) async throws
+    /// `DELETE /api/devices`
+    func unregisterDevice(apnsToken: String, env: DeviceEnvironment) async throws
+    /// `POST /api/connector/token`
+    func createConnectorToken(label: String) async throws -> ConnectorTokenCreated
+    /// `GET /api/connector/tokens`
+    func connectorTokens() async throws -> [ConnectorTokenInfo]
+    /// `DELETE /api/connector/token/{id}`
+    func revokeConnectorToken(id: String) async throws
+}
+
+extension ACEAPI {
+    /// Convenience for `action(OpCall(op:args:))`.
+    public func action(_ op: String, _ args: [String: JSONValue] = [:]) async throws -> ActionResponse {
+        try await action(OpCall(op: op, args: args))
+    }
+}

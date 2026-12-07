@@ -1,0 +1,81 @@
+import Foundation
+
+/// Turns a server `Button` into what it means: an API call, a reply in the thread, a navigation,
+/// or a request to open a URL. Only `https://wa.me/...` URLs are ever opened (Decision 8: chase never sends;
+/// the app opens WhatsApp with the text written and he presses send).
+public struct ActionRunner: Sendable {
+    /// What a button asks for, decided without side effects.
+    public enum Step: Sendable, Hashable {
+        case op(OpCall)
+        case reply(String)
+        case navigate(ScreenName)
+        case openURL(URL, then: OpCall?)
+        case refused(String)
+    }
+
+    /// What happened after running a button.
+    public enum Outcome: Sendable {
+        /// An op ran; the response carries the new state.
+        case op(ActionResponse)
+        /// A reply was sent as his next message.
+        case reply(AssistantResponse)
+        /// The app should show this screen.
+        case navigate(ScreenName)
+        /// The URL was opened; `then` ran when present.
+        case opened(URL, ActionResponse?)
+        /// The URL was allowed but the system did not open it (WhatsApp missing); `then` did not run.
+        case notOpened(URL)
+        /// The button was refused (a URL whose host is not wa.me, or a malformed URL).
+        case refused(String)
+    }
+
+    public static let allowedURLHost = "wa.me"
+
+    public let api: any ACEAPI
+    public let openURL: @Sendable (URL) async -> Bool
+
+    public init(api: any ACEAPI, openURL: @escaping @Sendable (URL) async -> Bool) {
+        self.api = api
+        self.openURL = openURL
+    }
+
+    /// True only for `https://wa.me/...`: scheme https, host exactly `wa.me`, no user or port.
+    public static func isAllowed(_ url: URL) -> Bool {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return c.scheme?.lowercased() == "https"
+            && c.host?.lowercased() == allowedURLHost
+            && c.user == nil && c.password == nil && c.port == nil
+    }
+
+    public static func step(for button: ACEButton) -> Step {
+        switch button.action {
+        case .op(let call):
+            return .op(call)
+        case .reply(let text):
+            return .reply(text)
+        case .navigate(let screen):
+            return .navigate(screen)
+        case .openURL(let string, let then):
+            guard let url = URL(string: string) else { return .refused("That link is not valid.") }
+            guard isAllowed(url) else { return .refused("ACE only opens WhatsApp links.") }
+            return .openURL(url, then: then)
+        }
+    }
+
+    public func run(_ button: ACEButton) async throws -> Outcome {
+        switch Self.step(for: button) {
+        case .op(let call):
+            return .op(try await api.action(call))
+        case .reply(let text):
+            return .reply(try await api.send(text: text))
+        case .navigate(let screen):
+            return .navigate(screen)
+        case .refused(let reason):
+            return .refused(reason)
+        case .openURL(let url, let then):
+            guard await openURL(url) else { return .notOpened(url) }
+            guard let then else { return .opened(url, nil) }
+            return .opened(url, try await api.action(then))
+        }
+    }
+}

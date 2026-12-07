@@ -1,0 +1,93 @@
+# XcodeGen spec for ACE. Run `xcodegen generate` in ios/ after adding files; the project is not tracked.
+# Sources are whole folders, so any new Swift file under ACE/ or ACEUITests/ is picked up on regenerate.
+name: ACE
+options:
+  bundleIdPrefix: com.aasish
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+  groupSortPosition: top
+
+configs:
+  Debug: debug
+  Release: release
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+    SWIFT_STRICT_CONCURRENCY: complete
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+packages:
+  ACEKit:
+    path: ACEKit
+  Supabase:
+    url: https://github.com/supabase/supabase-swift
+    from: 2.50.0
+
+targets:
+  ACE:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: Config/Debug.xcconfig
+      Release: Config/Release.xcconfig
+    sources:
+      - path: ACE
+        excludes:
+          - "Info.plist"
+      # The shared contract fixtures, bundled as the folder "fixtures/" for -ACEFixture <name>.
+      # A folder reference: new fixtures (e.g. state.desk.json) are bundled without editing this file.
+      - path: ../contract/fixtures
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: ACE
+        PRODUCT_BUNDLE_IDENTIFIER: com.aasish.ace
+        INFOPLIST_FILE: ACE/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: ACE/ACE.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ENABLE_PREVIEWS: YES
+    dependencies:
+      - package: ACEKit
+      - package: Supabase
+        product: Supabase
+    postBuildScripts:
+      - name: Allow local networking (simulator debug only)
+        basedOnDependencyAnalysis: false
+        script: |
+          # ATS exception for http://localhost, only when Debug.xcconfig sets it (simulator builds).
+          if [ "${ACE_ALLOW_LOCAL_NETWORKING}" = "YES" ]; then
+            plist="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
+            /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity" "$plist" >/dev/null 2>&1 || true
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" \
+              -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$plist"
+          fi
+    scheme:
+      testTargets:
+        - ACEUITests
+      gatherCoverageData: false
+
+  ACEUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: ACEUITests
+    dependencies:
+      - target: ACE
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aasish.ace.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ACE

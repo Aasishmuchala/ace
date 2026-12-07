@@ -1,0 +1,9 @@
+#include "Shared.xcconfig"
+
+// Simulator builds talk to the local server (scripts/dev.sh); a build for the phone reaches the real server.
+ACE_BASE_URL[sdk=iphonesimulator*] = http:/$()/localhost:4127
+ACE_BASE_URL[sdk=iphoneos*] = $(ACE_BASE_URL_PROD)
+
+// Simulator debug builds may load http://localhost (added to the built Info.plist by a build phase).
+ACE_ALLOW_LOCAL_NETWORKING[sdk=iphonesimulator*] = YES
+ACE_ALLOW_LOCAL_NETWORKING[sdk=iphoneos*] = NO

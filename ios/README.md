@@ -1,0 +1,176 @@
+# ACE for iPhone
+
+A thin SwiftUI app: it draws what the server returns and sends button presses back. All copy and rules live on
+the server (`docs/CONTRACT.md`). iOS 26.0 and later, iPhone only, portrait, dark only. Swift 6 language mode.
+
+## Layout
+
+```
+ios/
+  project.yml            XcodeGen spec (the .xcodeproj is generated, not tracked)
+  SIMULATOR.txt          the simulator scripts use (iPhone 17e: 390 x 844 pt, the design's size)
+  Config/                Shared / Debug / Release xcconfig; optional untracked Local.xcconfig (DEVELOPMENT_TEAM)
+  ACE/
+    App/                 ACEApp, RootView, ShellView, AppModel, LaunchOptions + AppConfig, Protocols, Assets
+    Design/              Colors (ACEColor), Typography (ACEFont, TextStyle, ACEType), Metrics, TypeSpecimen
+    Components/          ScreenScaffold, ACEHeader, BottomNav, GlowBackground, buttons, CardContainer,
+                         labels, ComposerBar + MicCircle, glyphs
+    Screens/<Name>/      one folder per screen (Brief, Thread, Today, People)
+    Auth/ Settings/ Voice/ Calendar/   factory files later tasks replace
+    Resources/Fonts/     Newsreader, Manrope, Inter (variable, OFL) with licences
+    Info.plist, ACE.entitlements (empty: no capabilities)
+  ACEKit/                Swift package: models, ACEAPI, FixtureAPI, LiveAPI, ActionRunner (+ tests)
+  ACEUITests/            UI tests (one file per screen task)
+```
+
+The project's sources are whole folders, so a new Swift file under `ACE/` or `ACEUITests/` is picked up by
+running `xcodegen generate` again. The contract fixtures are bundled from `../contract/fixtures` as a folder
+reference (`fixtures/` in the app), so a new `state.<name>.json` there is bundled without editing anything.
+
+## Build folder and simulator
+
+Every build uses the repo's own `ios/DerivedData` (ignored by git), never Xcode's shared folder, so copies of the
+repo can build side by side. Scripts take the simulator name from the environment variable `ACE_SIM` when it is
+set, and from `ios/SIMULATOR.txt` otherwise.
+
+```sh
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+cd ~/Desktop/ace/ios
+SIM="${ACE_SIM:-$(cat SIMULATOR.txt)}"
+
+# Build
+xcodegen generate
+xcodebuild -project ACE.xcodeproj -scheme ACE -destination "platform=iOS Simulator,name=$SIM" \
+  -derivedDataPath DerivedData build
+
+# One UI test class (or several -only-testing flags)
+xcodebuild test -project ACE.xcodeproj -scheme ACE -destination "platform=iOS Simulator,name=$SIM" \
+  -derivedDataPath DerivedData -only-testing:ACEUITests/ShellTests
+
+# Package tests (copy the fixtures first)
+cd ~/Desktop/ace && scripts/sync-fixtures.sh && swift test --package-path ios/ACEKit
+
+# Screenshot: builds, installs, launches on fixtures, writes ios/screenshots/<screen>.png
+scripts/shots.sh today                 # brief | thread | today | people | specimen
+scripts/shots.sh brief empty           # another fixture: ios/screenshots/brief.empty.png
+ACE_SKIP_BUILD=1 scripts/shots.sh people   # reuse the last build
+```
+
+`ACEKit/Tests/ACEKitTests/Fixtures/*.json` are generated copies (`scripts/sync-fixtures.sh`), ignored by git.
+
+Server address: simulator Debug builds use `http://localhost:4127` (`scripts/dev.sh`) and get an ATS exception
+for local networking (added to the built Info.plist by a build phase); device and Release builds use
+`ACE_BASE_URL_PROD` from `Config/Shared.xcconfig`. In xcconfig files write URLs as `https:/$()/host`.
+
+## For screen builders
+
+Each screen task replaces exactly one placeholder file (`Screens/<Name>/<Name>Screen.swift`) and adds its own
+files in that folder. Use only what is in `App/`, `Design/`, `Components/` and `ACEKit`; never put something
+another screen needs in your folder, and do not edit shared files (add a variant in your own folder instead).
+
+### The screen frame
+
+```swift
+struct TodayScreen: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        ScreenScaffold(.today, headerLabel: model.state?.header.dateLabel ?? "") {
+            // your content: fills the space between header and nav, top-aligned
+        }
+    }
+}
+```
+
+`ScreenScaffold` draws the screen's radial glow, the padding (26 top below the status bar, 22 sides, bottom
+max(18, home indicator)), `ACEHeader` and `BottomNav` (10 below your content). The Brief composer is your
+content's last element. Thread passes `.thread` and `header.timeLabel`.
+
+### AppModel (`@Environment(AppModel.self)`, `@MainActor @Observable`)
+
+| Member | Use |
+|---|---|
+| `state: ACEState?` | the last state; nil until the first load (draw the layout with dim placeholders, no spinner) |
+| `messages: [Message]`, `hasMoreMessages` | the thread, oldest first, including local sending or failed bubbles |
+| `isLoading`, `isLoadingMessages`, `hasLoaded`, `lastError: ACEAPIError?` | flags |
+| `load() async` | calendar sync, state, newest messages; use for pull to refresh (`.refreshable { await model.load() }`) |
+| `loadMessages() async`, `loadOlderMessages() async` | newest page; the page before the oldest shown |
+| `run(_ button: ACEButton) async -> Bool` | every server button. Ops apply the returned state; `complete`/`reopen` flip the Today row and `decide` removes the Brief row at once and revert on failure; `reply` opens Thread and sends the text; `navigate` switches screens; `open_url` opens only `https://wa.me/...`, then runs `then` |
+| `runOp(_ op: String, _ args: [String: JSONValue]) async -> Bool` | an op from a control that is not a server button (Today's tick: `runOp("complete", ["item_id": .string(id)])`, Day changed's keep) |
+| `busyButtonIDs: Set<String>` | buttons in flight (`ActionButton` disables itself) |
+| `send(_ text: String) async -> Bool` | his words: bubble at once, "Filed." reply appended when it arrives |
+| `pendingMessageIDs`, `isAwaitingReply`, `failedMessageIDs`, `retry(messageID:) async` | the pulsing "ACE" label; "Not sent. Tap to retry." |
+| `screen`, `activeTab`, `navigate(to: ScreenName)`, `openThread()` | `.brief`, `.today`, `.people`, `.thread`; Thread shows Brief active |
+| `isSettingsPresented`, `openSettings()` | the wordmark's sheet (`makeSettingsView()`) |
+| `voiceEngine: any VoiceEngine` | `isAvailable`, `start() -> AsyncStream<VoiceEvent>` (`.partial`, `.level`, `.final`), `stop()`; unavailable until T22, so the mic opens the keyboard |
+| `api: any ACEAPI`, `apply(_ state:)` | direct calls (settings, desk) and handing their state back |
+| `isFixture` | running on bundled fixtures |
+
+`VoiceEngine`, `VoiceEvent`, `SessionStore`, `CalendarSource` and the notifications `ACEDidLoadState` and
+`ACENeedsReload` (`.aceDidLoadState`, `.aceNeedsReload`) are in `App/Protocols.swift`. T10 uses this
+`VoiceEngine` rather than defining its own.
+
+### Models (ACEKit)
+
+`ACEState` (`header`, `brief`, `todayScreen: TodayPage`, `peopleScreen: PeoplePage`, `laterCount`, `profile`),
+`Brief` (`day: DayCard`, `choices: [ChoiceRow]`, `close: CloseCard?`, `rows: [BriefRow]`, `desk: DeskCard?`),
+`TodayItem`, `PersonCard` (`owesYou`/`youOwe: [PersonCard.Entry]`, `chaseButton`), `Message` (`blocks: [Block]`:
+`.text`, `.headline`, `.rows`, `.buttons`, `.source`), `ACEButton` (`style`, `icon`, `action: ACEAction`),
+`ScreenName`, `AccentText.runs(_:)` for `==word==`. Properties are camelCase of the JSON keys. The view names
+`TodayScreen`/`PeopleScreen` belong to the screens, so the models are `TodayPage`/`PeoplePage`; name your own
+views `…View` (e.g. `DayCardView`) to avoid clashing with model names.
+
+### Tokens and components
+
+- Colours `ACEColor`: `ground` #141413, `card` #1A1918, `line` #30302E, `ivory` #FAF9F5, `secondary` #B0AEA5,
+  `muted` #9C9A92, `dim` #87867F, `accent` #D97757, `outline` #73726C, `busy` #3D3D3A, `lineText` #DEDCD1,
+  `assistantText` #E8E6DC, `avatarRing` #4D4C48, `doneLine` #262624, `cardShadow`, `accentGlow(alpha)`.
+- Type: `.textStyle(ACEType.x)` applies font, tracking (em × size), CSS line-height and capitals. Styles:
+  `wordmark`, `label`, `nav`, `labelWide`, `labelNarrow`, `assistantMark`, `tick`, `count` (Newsreader 104/300,
+  lining), `countCaption`, `headline`, `title` (42/350), `rowNumber`, `tileCount`, `banner`, `rowTitle`, `figure`,
+  `personName`, `personCount`, `initialLarge`, `initialSmall`, `body`, `message`, `listRow`, `composer`, `line`,
+  `button`, `buttonPrimary`, `detail`, `caption`. Ad hoc: `ACEFont.newsreader(size, weight:, lining:)`,
+  `ACEFont.manrope(size, weight:)`, `ACEFont.inter(size, weight:)`. Weights go through the variable `wght` axis and
+  `opsz` follows the size, so 350 is a real 350 (`scripts/shots.sh specimen` shows the proof).
+- Metrics `ACEMetrics`: `cardRadius` 12, `buttonRadius` 8, `tapTarget` 44, `cardPadding` 16, screen padding.
+- `ActionButton(button:width:disabled:onFinish:)` with `width: .fill | .fixed(52) | .hug`; `ActionButtonRow`;
+  an empty label with the send icon draws the 44 × 44 ivory square (People). `ACEButtonStyle(kind:)` for local
+  buttons (Keep, Cancel).
+- `CardContainer(padding:fill:border:shadow:)`, `CardDivider`, `SmallLabel`, `LabelWithDetail` ("Decide · 3 days"),
+  `SplitLine` (accent part then the rest), `AccentTextView` (`==word==`), `ComposerBar { model.openThread() }`,
+  `MicCircle`, `SendGlyph` / `MicGlyph` / `TickGlyph` (`.glyph(size:lineWidth:)`), `GlowBackground`.
+
+### Accessibility identifiers
+
+- Header wordmark: `header.wordmark` (label "ACE"; opens settings). Header right label: `header.label`.
+- Nav: `nav.brief`, `nav.today`, `nav.people` (labels "Brief", "Today", "People"; the active one is selected).
+- Each screen: `screen.brief`, `screen.thread`, `screen.today`, `screen.people` (a container, set by
+  `ScreenScaffold`). Do not put `.accessibilityIdentifier` on a plain container: SwiftUI copies it onto every
+  child and hides their identifiers; add `.accessibilityElement(children: .contain)` first.
+- Server buttons: `button.<button id>` (e.g. `button.decide:yes:item-hire-editor`), label = the button label.
+- Brief composer: `composer`. Settings placeholder version: `settings.version`.
+
+### UI tests in fixture mode
+
+```swift
+@MainActor
+final class TodayTests: XCTestCase {
+    func testTick() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ACEFixture", "design", "-ACEScreen", "today"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.today"].waitForExistence(timeout: 10))
+    }
+}
+```
+
+Launch arguments: `-ACEFixture <name>` (bundled `state.<name>.json`, messages from `messages.design.json`; no
+network, dev session), `-ACEScreen brief|thread|today|people`, `-ACEFixtureFail complete,send` (those ops fail
+with `server_error`, to test revert and retry), `-ACEFixtureDelay 1.5` (every fixture call waits), `-ACEBaseURL
+<url>` and `-ACENow <ISO>` (live mode; `x-ace-now` for the local server), `-ACESpecimen` (the token proof
+sheet). `FixtureAPI` applies `complete`, `reopen` and `decide` to its copy (done flag, `progress_label`,
+`all_done`, `can_day_change`, brief count, decided row); `send` answers "Filed."; other ops return the state
+unchanged.
+
+## Project generation
+
+XcodeGen 2.44.1 produces a project that Xcode 27.2 builds; the JSON-format fallback was not needed.
