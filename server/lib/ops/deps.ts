@@ -7,16 +7,16 @@ import { getStore } from '../store';
 import { getSupabaseClient } from '../store/supabase';
 import type { EvalDeps } from './eval';
 import { rekeyed } from './rekey';
-import type { AdminUsers, SelftestDeps } from './selftest';
+import { sweepStaleUsers, type AdminUsers, type SelftestDeps } from './selftest';
 
 /** The real dependencies of the self-test routes (Supabase mode only). */
 
 // Children first: items point at people, and desk_handled points at items.
-const TABLES = ['desk_handled', 'desk_connections', 'items', 'people', 'messages', 'calendar_blocks', 'devices', 'connector_tokens', 'settings'] as const;
+const TABLES = ['desk_handled', 'desk_connections', 'desk_gate', 'items', 'people', 'messages', 'calendar_blocks', 'devices', 'connector_tokens', 'settings'] as const;
 
 function realAdmin(): AdminUsers {
   const db = getSupabaseClient();
-  return {
+  const admin: AdminUsers = {
     async createUser(email, password) {
       const { data, error } = await db.auth.admin.createUser({ email, password, email_confirm: true });
       if (error || !data?.user?.id) throw new Error(`admin createUser failed (${error?.status ?? 'no id'})`);
@@ -43,7 +43,24 @@ function realAdmin(): AdminUsers {
       }
       return count;
     },
+    async sweepStale(now) {
+      return sweepStaleUsers(
+        {
+          async listUsers(page, perPage) {
+            const { data, error } = await db.auth.admin.listUsers({ page, perPage });
+            if (error) throw new Error(`admin listUsers failed (${error.status ?? 'unknown'})`);
+            return (data?.users ?? []).map((u) => ({ id: u.id, email: u.email ?? null, created_at: u.created_at ?? null }));
+          },
+          async deleteUser(id) {
+            await admin.purgeRows(id);
+            await admin.deleteUser(id);
+          },
+        },
+        now,
+      );
+    },
   };
+  return admin;
 }
 
 const publishableKey = () => process.env.SUPABASE_PUBLISHABLE_KEY ?? '';

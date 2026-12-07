@@ -225,6 +225,22 @@ describe('runSelftest', () => {
     expect(deleted.length).toBeGreaterThanOrEqual(1);
   });
 
+  it('sweeps stale temporary users first; a failing sweep goes into the cleanup check and the run goes on', async () => {
+    const swept: Date[] = [];
+    const ok = await runSelftest(fakes({}, { sweepStale: async (now) => (swept.push(now), 2) }).deps);
+    expect(swept).toHaveLength(1);
+    const okCleanup = ok.checks.find((c) => c.name === 'cleanup')!;
+    expect(okCleanup.pass).toBe(true);
+    expect(okCleanup.detail).toContain('2 stale temporary user(s) from an earlier run deleted first');
+
+    const bad = await runSelftest(fakes({}, { sweepStale: async () => { throw new Error('admin listUsers failed (500)'); } }).deps);
+    expect(bad.checks.map((c) => c.name)).toEqual([...CHECK_NAMES]);
+    const badCleanup = bad.checks.find((c) => c.name === 'cleanup')!;
+    expect(badCleanup.pass).toBe(false);
+    expect(badCleanup.detail).toContain('the sweep of stale temporary users failed');
+    expect(bad.checks.filter((c) => c.name !== 'cleanup').every((c) => c.pass)).toBe(true);
+  });
+
   it('fails the cleanup check when a user is left', async () => {
     const { deps } = fakes({}, { leftoverCount: async () => 1 });
     const report = await runSelftest(deps);
