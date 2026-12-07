@@ -8,6 +8,8 @@
 # SettingsTests/testScreenshot, which taps the wordmark first).
 # [fixture]: the bundled contract fixture, state.<fixture>.json (default: design).
 # Writes ios/screenshots/<screen>.png (ios/screenshots/<screen>.<fixture>.png when the fixture is not design).
+# "brief desk" is taken by the UI test DeskTests/testScreenshot, which scrolls Brief so the desk card (the last
+# card, below the fold at rest) shows under the rows card.
 #
 # ACE_LIVE_URL=<url> shoots against a live server instead of a fixture (the local one from scripts/dev.sh, bearer
 # "dev", design seed): the app gets -ACEBaseURL <url>, -ACENow $ACE_NOW (default 2026-12-07T02:30:00Z, the sample
@@ -48,9 +50,16 @@ fi
 mkdir -p "$ios/screenshots"
 if [ "$fixture" = "design" ]; then out="$ios/screenshots/$screen.png"; else out="$ios/screenshots/$screen.$fixture.png"; fi
 
-# Settings is a sheet: a UI test opens it and writes the PNG (it always runs on the design fixture).
+# Settings is a sheet, and the desk card sits below the fold: a UI test opens or scrolls to it and writes the PNG
+# (settings always runs on the design fixture).
+ui_test=""
 if [ "$screen" = "settings" ]; then
   out="$ios/screenshots/settings.png"
+  ui_test="ACEUITests/SettingsTests/testScreenshot"
+elif [ "$screen" = "brief" ] && [ "$fixture" = "desk" ] && [ -z "${ACE_LIVE_URL:-}" ]; then
+  ui_test="ACEUITests/DeskTests/testScreenshot"
+fi
+if [ -n "$ui_test" ]; then
   rm -f "$out"
   xcrun simctl boot "$udid" 2>/dev/null || true
   xcrun simctl bootstatus "$udid" -b >/dev/null
@@ -59,7 +68,7 @@ if [ "$screen" = "settings" ]; then
   (cd "$ios" && xcodegen generate --quiet)
   TEST_RUNNER_ACE_SHOT_OUT="$out" xcodebuild -project "$ios/ACE.xcodeproj" -scheme ACE -configuration Debug \
     -destination "id=$udid" -derivedDataPath "$derived" test \
-    -only-testing:ACEUITests/SettingsTests/testScreenshot -quiet >/dev/null
+    -only-testing:"$ui_test" -quiet >/dev/null
   [ -s "$out" ] || { echo "Screenshot failed: $out" >&2; exit 1; }
   echo "$out"
   exit 0

@@ -4,11 +4,16 @@ import Foundation
 /// `complete`, `reopen` and `decide` to it, the way the server would for those three fields:
 /// the Today row's `done`, `progress_label`, `all_done`, `can_day_change`, the Brief count and the decided row.
 /// `send` appends the user message and an assistant message with one text block "Filed.".
-/// Every other op returns the state unchanged.
+/// The desk: `deskConnect` runs `DeskConnectCode.parse` and, when it passes, draws the connected card (`desk`, from
+/// `state.desk.json`); `deskDisconnect` and `dismiss_desk_prompt` remove the card; `desk_skip` and `desk_accept`
+/// remove that suggestion. Every other op returns the state unchanged.
 public actor FixtureAPI: ACEAPI {
     private var current: ACEState
     private var thread: [Message]
     private var tokens: [ConnectorTokenInfo] = []
+    /// The card a connect draws.
+    private let connectedDesk: DeskCard?
+    private var deskInfo: DeskInfo
     private var counter = 0
     private var failing: Set<String>
     private let delay: Duration
@@ -16,22 +21,29 @@ public actor FixtureAPI: ACEAPI {
     /// - Parameters:
     ///   - failing: op names (and `"send"`) that fail with `server_error`, to exercise revert paths.
     ///   - delay: added to every call, to make in-flight states visible in UI tests.
-    public init(state: ACEState, messages: [Message], failing: Set<String> = [], delay: Duration = .zero) {
+    ///   - desk: the card drawn after a successful `deskConnect` (nil: connecting fails with `desk_not_ready`).
+    public init(state: ACEState, messages: [Message], desk: DeskCard? = nil, failing: Set<String> = [],
+                delay: Duration = .zero) {
         self.current = state
         self.thread = messages
+        self.connectedDesk = desk
+        self.deskInfo = state.brief.desk?.connected == true ? Self.connectedInfo(keyPrefix: "desk_01234") : .notConnected
         self.failing = failing
         self.delay = delay
     }
 
-    /// Loads `state.<name>.json` and `messages.design.json` from a folder of fixtures.
+    /// Loads `state.<name>.json` and `messages.design.json` from a folder of fixtures, and the connected desk card
+    /// from `state.desk.json` when the folder has it.
     public static func load(name: String, from directory: URL, failing: Set<String> = [],
                             delay: Duration = .zero) throws -> FixtureAPI {
         let decoder = ACEJSON.decoder()
         let stateData = try Data(contentsOf: directory.appendingPathComponent("state.\(name).json"))
         let messagesData = try Data(contentsOf: directory.appendingPathComponent("messages.design.json"))
+        let desk = (try? Data(contentsOf: directory.appendingPathComponent("state.desk.json")))
+            .flatMap { try? decoder.decode(ACEState.self, from: $0) }?.brief.desk
         return FixtureAPI(state: try decoder.decode(ACEState.self, from: stateData),
                           messages: try decoder.decode([Message].self, from: messagesData),
-                          failing: failing, delay: delay)
+                          desk: desk, failing: failing, delay: delay)
     }
 
     public func setFailing(_ ops: Set<String>) {
@@ -63,6 +75,14 @@ public actor FixtureAPI: ACEAPI {
             }
             current.brief.rows.remove(at: index)
             current.brief.count = max(0, current.brief.count - 1)
+        case "dismiss_desk_prompt":
+            current.brief.desk = nil
+        case "desk_skip", "desk_accept":
+            guard let ref = call.args["ref"]?.stringValue,
+                  let index = current.brief.desk?.suggestions.firstIndex(where: { $0.ref == ref }) else {
+                throw Self.notFound
+            }
+            current.brief.desk?.suggestions.remove(at: index)
         default:
             break
         }
@@ -122,7 +142,51 @@ public actor FixtureAPI: ACEAPI {
         tokens[index].revokedAt = nextTimestamp()
     }
 
+    public func deskConnect(code: String) async throws -> ACEState {
+        try await pause()
+        if failing.contains("desk_connect") { throw Self.failure }
+        let parsed: DeskConnectCode
+        do {
+            parsed = try DeskConnectCode.parse(code)
+        } catch let error as DeskConnectCodeError {
+            throw error.apiError
+        }
+        guard let connectedDesk else {
+            throw ACEAPIError(status: 503, code: "desk_not_ready", message: "The desk connection is not set up yet.")
+        }
+        deskInfo = Self.connectedInfo(keyPrefix: parsed.keyPrefix)
+        current.brief.desk = connectedDesk
+        return current
+    }
+
+    public func deskStatus() async throws -> DeskInfo {
+        try await pause()
+        return deskInfo
+    }
+
+    public func deskRefresh() async throws -> ACEState {
+        try await pause()
+        if failing.contains("desk_refresh") { throw Self.failure }
+        guard deskInfo.connected else { throw Self.deskNotConnected }
+        deskInfo.lastOkAt = ACEJSON.timestamp(Date())
+        return current
+    }
+
+    public func deskDisconnect() async throws -> ACEState {
+        try await pause()
+        if failing.contains("desk_disconnect") { throw Self.failure }
+        deskInfo = .notConnected
+        current.brief.desk = nil
+        return current
+    }
+
     // MARK: Helpers
+
+    private static func connectedInfo(keyPrefix: String) -> DeskInfo {
+        let now = ACEJSON.timestamp(Date())
+        return DeskInfo(connected: true, status: "ok", deskName: "Sthyra Desk", host: DeskConnectCode.defaultHosts[0],
+                        keyPrefix: keyPrefix, connectedAt: now, lastOkAt: now)
+    }
 
     private func recomputeToday() {
         let items = current.todayScreen.items
@@ -150,6 +214,8 @@ public actor FixtureAPI: ACEAPI {
 
     static let failure = ACEAPIError(status: 500, code: "server_error", message: "That did not go through.")
     static let notFound = ACEAPIError(status: 404, code: "not_found", message: "Not found.")
+    static let deskNotConnected = ACEAPIError(status: 409, code: "desk_not_connected",
+                                              message: "The desk is not connected.")
 }
 
 extension ParseStrategy where Self == Date.ISO8601FormatStyle {

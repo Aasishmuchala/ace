@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 
 /// Settings: one quiet list on the ground colour, no design file. Each section is a small tracked label over its
-/// rows, sections divided by a hairline. Order: name, Calendar, Connector, Sign out, version.
-/// A new section goes in `body` in its place (the Sthyra Desk section belongs between Connector and Sign out).
+/// rows, sections divided by a hairline. Order: name, Calendar, Connector, Sthyra Desk, Sign out, version.
+/// A new section goes in `body` in its place.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
@@ -18,7 +18,8 @@ struct SettingsView: View {
                     CalendarSection()
                     SettingsSectionDivider()
                     ConnectorSection()
-                    // The Sthyra Desk section goes here (a later task).
+                    SettingsSectionDivider()
+                    DeskSettingsSection()
                     SettingsSectionDivider()
                     SignOutSection()
                     VersionLine()
