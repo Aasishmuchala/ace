@@ -106,7 +106,8 @@ async function call<T>(
       await patch(store, userId, conn, { retry_at: secondsAfter(now, s) });
       throw new DeskError('desk_busy', s);
     }
-    if (code === 'not_found') {
+    // 404 means "no such project" only on a project path; on a fixed path the desk itself is missing (falls through)
+    if (code === 'not_found' && path.startsWith('/projects/')) {
       await patch(store, userId, conn, { last_ok_at: now.toISOString() });
       throw new DeskError('not_found');
     }
