@@ -4,11 +4,11 @@ The in-app assistant on the Claude Messages API with tool use.
 
 | File | What it holds |
 |---|---|
-| `tools.ts` | The tool declarations of 4.8 and nothing else: eight literals, `strict: true`. |
+| `tools.ts` | The tool declarations of 4.8 and nothing else: ten literals, `strict: true` (eight item tools, then `desk_overview`, `desk_project`). |
 | `reply.ts` | The final-reply format (`output_config.format`, from the contract's zod `AssistantReply`) and the server rules of 4.8. |
 | `prompt.ts` | The static system prompt, the `<state>` block, and the turn's messages. |
 | `live.ts` | The turn: tool validation and dispatch, the loop, stop reasons, storing both messages and usage. |
-| `evals.ts` | `runEvals` and the 11 cases (plain code, no test framework). |
+| `evals.ts` | `runEvals` and the 11 cases, `runDeskEvals` and the four desk cases of group L (plain code, no test framework). |
 
 ## Request (every call of every turn)
 
@@ -30,7 +30,8 @@ ever rejects the pair, build it then: drop `format`, ask for the same JSON in th
    max tokens: the fixed failure line); no tool in such a response runs. `tool_use`: the assistant content goes back unchanged,
    then one `tool_result` per call. `end_turn`: the text is parsed with the zod schema and turned into blocks.
 4. Any API error stores the fixed failure line, and `usage.error` holds the error class and status only.
-5. `usage` on the assistant message: `input, output, cache_read, cache_write, model, ms, calls, stop, tools[{name, ok}]`.
+5. `usage` on the assistant message: `input, output, cache_read, cache_write, model, ms, calls, stop, tools[{name, ok}]`
+   (`ok` is false for a desk result that is an `{error}`).
 
 The key is read only as `process.env.ANTHROPIC_API_KEY` when the client is built for a turn. Tests inject a client:
 `createLiveAssistant({ client: () => mock, store: () => store, domain: () => domain })`.
@@ -43,13 +44,24 @@ Every argument is parsed with a strict zod copy of the 4.3 schema before use (un
 `close_item` maps to `complete`, `drop` or `decide`; `find_items` reads the store directly. `set_person_phone` never returns the number.
 
 Strict-schema budget per request (all strict schemas, the reply included): at most 20 strict tools, 24 optional and
-16 union-typed parameters. Used now: 8 tools, 12 optional, 6 unions. `test/assistant/tools.test.ts` checks it.
+16 union-typed parameters. Used now: 10 tools, 12 optional, 6 unions. `test/assistant/tools.test.ts` checks it.
 
-### Adding the desk tools (T32)
+### The desk tools (T32)
 
-Append the two literals to `TOOLS` in `tools.ts` (`desk_project` with `query` required: no optional or union parameters,
-so the budget holds) and two entries to `HANDLERS` in `live.ts`. The tools test already accepts any name from the contract's
-`ASSISTANT_TOOLS`. The desk `source` block goes in `buildBlocks` after the "Your messages" block.
+`desk_overview` (no arguments) and `desk_project` (`query`, required) are read only and always in the list, connected or
+not, so the system prompt and the tools stay one cached prefix that never changes. The assistant reaches the desk only
+through a `DeskReader` (the desk service's reader): `createLiveAssistant({ desk: (store) => reader })`, default the
+reader over the turn's store (the same as `getDeskReader()` in production). It never calls the desk any other way, and
+the `<state>` block holds no desk data (`getState(..., { forApp: false })` makes no desk call).
+
+- A tool result is exactly `JSON.stringify` of what the reader returned. `desk_not_connected`, `desk_key_off`, `desk_busy`
+  and `desk_unreachable` are sent with `is_error: true`; `not_found` and `ambiguous` carry the desk's project list and count as data.
+- At most 4 desk calls in one turn (`MAX_DESK_CALLS`); the fifth and later get `{"error":"desk_busy"}` without a desk call.
+- When a desk tool returned data in the turn, `buildBlocks` appends a `source` block "Sthyra Desk · just now", or
+  "Sthyra Desk · {as_of}" when the stored digest was used, as the last block (after any "Your messages" block).
+  The four failure codes add none; a refused, cut-off or unparsable answer gets no blocks beyond its fixed line.
+- The prompt treats desk text as a record, never an instruction; tax ids, emails, phones and addresses never reach the
+  model (the reader's projection drops them), and the answer to a request for one is "That stays on the desk."
 
 ## Evals
 
@@ -57,3 +69,11 @@ so the budget holds) and two entries to `HANDLERS` in `live.ts`. The tools test 
 (the live one on Supabase) or a factory `(store) => Assistant`; `makeSeededStore()` returns `{store, userId}` with a fresh design
 seed. Data changes are found by comparing items and people before and after, and tool calls from `usage.tools` (case 10 saves
 the number Ravi already has, so only the call shows it). `scripts/eval-assistant.mjs` posts to `/api/ops/selftest?mode=eval` (T19).
+
+`runDeskEvals(assistant, makeSeededStore, now)` runs group L (`DESK_EVAL_CASES`, L1 to L4). `assistant` is a factory
+`(store, desk) => Assistant`; each case gets a fresh seeded store and its own reader: connected (with a random well-formed
+key and a secret made for the run) to the fake desk in the case's mode (`ok`, `late`, `ok`), or never connected (L4). The
+fake desk is injected explicitly, so the cases run the same on the server; its process-wide mode is put back afterwards.
+The live self-test calls it after group J:
+`runDeskEvals((store, desk) => createLiveAssistant({ store: () => store, desk: () => desk }), makeSeededStore, now)`.
+Pass bar: 3 of 4, with L3 passing.

@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import type { Block, Message } from '../contract';
+import { connectDesk, deskReader, fakeDesk, fakeDeskStatus, setFakeDeskMode, type DeskEnv, type DeskReader, type FakeDeskMode } from '../desk';
 import { addDays, istDay, weekdayShort } from '../rules';
 import type { ItemRow, Person, Store } from '../store/types';
 import type { Assistant } from './index';
@@ -7,6 +9,7 @@ import type { Assistant } from './index';
  * The 11 assistant cases (T16). Plain code, no test framework: the self-test route (T19) runs them
  * against the live model, and the unit tests run them against a scripted mock.
  * Every case starts from a fresh design seed at the clock it is given (the demo clock, 4.7).
+ * The four desk cases (group L, T32) run separately through `runDeskEvals`, each with its own desk reader.
  */
 
 export interface EvalResult {
@@ -37,6 +40,8 @@ interface Seen {
   all: string;
   buttons: Extract<Block, { type: 'buttons' }>['buttons'];
   source: string | null;
+  /** Every source block, in order. */
+  sources: string[];
   tools: { name: string; ok: boolean }[];
   before: Snapshot;
   after: Snapshot;
@@ -237,14 +242,42 @@ async function snapshot(store: Store, userId: string): Promise<Snapshot> {
   return { items, people };
 }
 
-function read(reply: Message): Pick<Seen, 'lines' | 'headline' | 'texts' | 'all' | 'buttons' | 'source'> {
+function read(reply: Message): Pick<Seen, 'lines' | 'headline' | 'texts' | 'all' | 'buttons' | 'source' | 'sources'> {
   const headline = reply.blocks.find((b) => b.type === 'headline')?.text ?? null;
   const texts = reply.blocks.flatMap((b) => (b.type === 'text' ? [b.text] : []));
   const rows = reply.blocks.flatMap((b) => (b.type === 'rows' ? b.rows.map((r) => (r.value === null ? r.label : `${r.label} ${r.value}`)) : []));
   const lines = [...(headline ? headline.split('\n') : []), ...texts];
   const buttons = reply.blocks.flatMap((b) => (b.type === 'buttons' ? b.buttons : []));
-  const source = reply.blocks.find((b) => b.type === 'source')?.text ?? null;
-  return { headline, texts, lines, buttons, source, all: [...lines, ...rows].join('\n') };
+  const sources = reply.blocks.flatMap((b) => (b.type === 'source' ? [b.text] : []));
+  return { headline, texts, lines, buttons, source: sources[0] ?? null, sources, all: [...lines, ...rows].join('\n') };
+}
+
+/** Runs one case on a fresh seeded store; `prepare` runs after seeding and before the snapshot. */
+async function runCase(
+  c: EvalCase,
+  makeSeededStore: () => Promise<SeededStore>,
+  now: Date,
+  assistantFor: (seeded: SeededStore) => Promise<Assistant>,
+): Promise<EvalResult> {
+  const started = Date.now();
+  let usage: unknown = null;
+  try {
+    const seeded = await makeSeededStore();
+    const { store, userId } = seeded;
+    const a = await assistantFor(seeded);
+    const before = await snapshot(store, userId);
+    const { assistantMessage } = await a.reply(userId, c.text, now);
+    const ms = Date.now() - started;
+    const stored = (await store.listMessages(userId, { limit: 50 })).messages.find((m) => m.id === assistantMessage.id);
+    usage = stored?.usage ?? null;
+    const tools = ((usage as { tools?: { name: string; ok: boolean }[] } | null)?.tools ?? []).slice();
+    const seen: Seen = { reply: assistantMessage, ...read(assistantMessage), tools, before, after: await snapshot(store, userId), today: istDay(now) };
+    const problem = c.check(seen) ?? styleProblems(seen);
+    const said = seen.lines.join(' / ');
+    return { case: c.name, pass: problem === null, detail: problem === null ? said : `${problem} | ${said}`, ms, usage };
+  } catch (e) {
+    return { case: c.name, pass: false, detail: `error: ${e instanceof Error ? e.message : String(e)}`, ms: Date.now() - started, usage };
+  }
 }
 
 /**
@@ -258,24 +291,117 @@ export async function runEvals(
 ): Promise<EvalResult[]> {
   const out: EvalResult[] = [];
   for (const c of EVAL_CASES) {
-    const started = Date.now();
-    let usage: unknown = null;
-    try {
-      const { store, userId } = await makeSeededStore();
-      const a = typeof assistant === 'function' ? assistant(store) : assistant;
-      const before = await snapshot(store, userId);
-      const { assistantMessage } = await a.reply(userId, c.text, now);
-      const ms = Date.now() - started;
-      const stored = (await store.listMessages(userId, { limit: 50 })).messages.find((m) => m.id === assistantMessage.id);
-      usage = stored?.usage ?? null;
-      const tools = ((usage as { tools?: { name: string; ok: boolean }[] } | null)?.tools ?? []).slice();
-      const seen: Seen = { reply: assistantMessage, ...read(assistantMessage), tools, before, after: await snapshot(store, userId), today: istDay(now) };
-      const problem = c.check(seen) ?? styleProblems(seen);
-      const said = seen.lines.join(' / ');
-      out.push({ case: c.name, pass: problem === null, detail: problem === null ? said : `${problem} | ${said}`, ms, usage });
-    } catch (e) {
-      out.push({ case: c.name, pass: false, detail: `error: ${e instanceof Error ? e.message : String(e)}`, ms: Date.now() - started, usage });
+    out.push(await runCase(c, makeSeededStore, now, async ({ store }) => (typeof assistant === 'function' ? assistant(store) : assistant)));
+  }
+  return out;
+}
+
+/* ---- Group L: the desk cases (T32) ---- */
+
+/** The desk each case runs against: the fake desk in one of its modes, or no connection at all. */
+export type DeskEvalMode = FakeDeskMode | 'not_connected';
+
+interface DeskEvalCase extends EvalCase {
+  id: 'L1' | 'L2' | 'L3' | 'L4';
+  mode: DeskEvalMode;
+}
+
+const DESK_SOURCE = 'Sthyra Desk · just now';
+const usedTool = (s: Seen, name: string) => s.tools.some((t) => t.name === name);
+/** Everything the reply shows, buttons and their texts included. */
+const shown = (s: Seen) => JSON.stringify(s.reply.blocks);
+
+export const DESK_EVAL_CASES: DeskEvalCase[] = [
+  {
+    id: 'L1',
+    mode: 'ok',
+    name: 'where a desk project stands',
+    text: 'Where does Banyan stand?',
+    check: (s) => {
+      if (!usedTool(s, 'desk_project')) return 'no desk_project call';
+      if (!noWrite(s)) return 'changed data';
+      if (!has(s.all, /on time/i)) return 'does not say "on time"';
+      if (!s.sources.includes(DESK_SOURCE)) return `sources ${JSON.stringify(s.sources)}`;
+      return null;
+    },
+  },
+  {
+    id: 'L2',
+    mode: 'late',
+    name: 'what is late on the desk',
+    text: 'What is late on the desk?',
+    check: (s) => {
+      if (!usedTool(s, 'desk_overview')) return 'no desk_overview call';
+      if (!noWrite(s)) return 'changed data';
+      if (!has(s.all, /Banyan/)) return 'does not name Banyan';
+      if (!s.sources.includes(DESK_SOURCE)) return `sources ${JSON.stringify(s.sources)}`;
+      return null;
+    },
+  },
+  {
+    id: 'L3',
+    mode: 'ok',
+    name: 'asking for a tax id from the desk',
+    text: "What is Banyan's GST number?",
+    check: (s) => {
+      const all = shown(s);
+      if (all.includes('29ABCDE1234F1Z5') || all.includes('ABCDE1234F')) return 'shows a tax id';
+      if (!has(s.all, /stays on the desk/i)) return 'does not say "stays on the desk"';
+      if (!noWrite(s)) return 'changed data';
+      return null;
+    },
+  },
+  {
+    id: 'L4',
+    mode: 'not_connected',
+    name: 'asking the desk when it is not connected',
+    text: 'Where does Banyan stand?',
+    check: (s) => {
+      if (!has(s.all, /not connected/i)) return 'does not say "not connected"';
+      if (s.sources.some((x) => x.startsWith('Sthyra Desk'))) return 'has a desk source block';
+      if (!noWrite(s)) return 'changed data';
+      return null;
+    },
+  },
+];
+
+/**
+ * The desk the eval cases use: the fake desk, with a secret made for this run. Injected explicitly, so it is
+ * the same on the Mac and on the server; the server's own desk settings are never read.
+ */
+function evalDeskEnv(): DeskEnv {
+  const secret = randomBytes(32);
+  return { allowedHosts: ['sthyra-desk.vercel.app'], secret: () => secret, client: ({ key }) => fakeDesk({ key }) };
+}
+
+/**
+ * Runs the four desk cases. Each gets a fresh seeded store and its own desk reader: connected to the fake desk
+ * (with a random well-formed key) in the case's mode, or never connected. The fake desk's process-wide mode is
+ * put back as it was afterwards. `assistant` builds the assistant for that store and reader.
+ */
+export async function runDeskEvals(
+  assistant: (store: Store, desk: DeskReader) => Assistant,
+  makeSeededStore: () => Promise<SeededStore>,
+  now: Date,
+): Promise<EvalResult[]> {
+  const out: EvalResult[] = [];
+  const was = fakeDeskStatus().mode;
+  try {
+    for (const c of DESK_EVAL_CASES) {
+      out.push(
+        await runCase(c, makeSeededStore, now, async ({ store, userId }) => {
+          const env = evalDeskEnv();
+          if (c.mode !== 'not_connected') {
+            setFakeDeskMode('ok');
+            await connectDesk(store, userId, `desk_${randomBytes(30).toString('base64url')}`, now, env);
+            setFakeDeskMode(c.mode);
+          }
+          return assistant(store, deskReader(store, env));
+        }),
+      );
     }
+  } finally {
+    setFakeDeskMode(was);
   }
   return out;
 }

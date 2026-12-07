@@ -69,6 +69,8 @@ export interface ReplyContext {
   store: Store;
   userId: string;
   now: Date;
+  /** "Sthyra Desk · just now" (or the stored digest's age) when a desk tool returned data in this turn; else null. */
+  deskSource?: string | null;
 }
 
 /** One model button to a wire button, or null when the server rules drop it. */
@@ -157,6 +159,8 @@ export async function buildBlocks(reply: AssistantReply, ctx: ReplyContext): Pro
     );
     blocks.push({ type: 'source', text });
   }
+  // The desk source is set by the server from the turn's tool results, never by the model; it comes last.
+  if (ctx.deskSource) blocks.push({ type: 'source', text: ctx.deskSource });
 
   if (!blocks.some((b) => b.type === 'text' || b.type === 'headline')) return failureBlocks();
   const checked = z.array(Block).safeParse(blocks);

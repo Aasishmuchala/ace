@@ -6,7 +6,7 @@ import type { Tool } from '@anthropic-ai/sdk/resources/messages';
  *
  * Strict-schema budget per request (structured outputs docs): at most 20 strict tools, 24 optional
  * parameters and 16 union-typed parameters across every strict schema, the reply schema included.
- * Used now: 8 tools, 12 optional (add_item 6, update_item 6), 6 unions (all in the reply schema).
+ * Used now: 10 tools, 12 optional (add_item 6, update_item 6), 6 unions (all in the reply schema).
  * Numeric and length limits are not allowed in strict schemas, so they are stated in the descriptions
  * and enforced by zod in `live.ts`.
  */
@@ -139,6 +139,37 @@ export const TOOLS: Tool[] = [
         include_closed: { type: 'boolean' },
       },
       required: ['query', 'include_closed'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  // The two desk tools (T32): read only, always listed, connected or not, so the list never changes.
+  {
+    name: 'desk_overview',
+    description:
+      'Read only. The whole of Sthyra Desk, his project tool: counts, every project with its stage, forecast and what it waits on, and the deadlines that are late, this week and next week. ' +
+      'Use it for questions about all projects or what is late on the desk. When the desk is busy the result may be the last stored copy, with as_of saying how old it is. ' +
+      'An error result (desk_not_connected, desk_key_off, desk_busy, desk_unreachable) holds only the code.',
+    input_schema: {
+      type: 'object',
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  {
+    name: 'desk_project',
+    description:
+      'Read only. One project on Sthyra Desk: stage, dates, milestones, deliverables, contract value, invoices, open tasks, team and contacts (names and roles only). ' +
+      'query is a project code or part of a project or client name, 2 to 60 characters. Several matches give the error ambiguous with the matches; none gives not_found with the project list. ' +
+      'Other error results: desk_not_connected, desk_key_off, desk_busy, desk_unreachable.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'A project code ("STH-26-015") or part of a project or client name ("Banyan").' },
+      },
+      required: ['query'],
       additionalProperties: false,
     },
     strict: true,

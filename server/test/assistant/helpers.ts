@@ -4,6 +4,8 @@ import { createLiveAssistant, type MessagesClient } from '../../lib/assistant/li
 import { createMemoryStore, type MemoryStore } from '../../lib/store/memory';
 import { seedDesign } from '../../lib/store/seed';
 import type { AssistantReply } from '../../lib/contract';
+import type { DeskReader } from '../../lib/desk';
+import type { Store } from '../../lib/store/types';
 
 /** One scripted model answer: a fixed message, or a function of the request. */
 export type Step = ApiMessage | ((req: MessageCreateParamsNonStreaming) => ApiMessage);
@@ -61,11 +63,11 @@ export function mockClient(script: Step[]) {
   return { client, requests, script };
 }
 
-export async function setup(script: Step[]) {
+export async function setup(script: Step[], opts: { desk?: (store: Store) => DeskReader } = {}) {
   const store: MemoryStore = createMemoryStore();
   await seedDesign(store);
   const domain = createDomain(store);
   const mock = mockClient(script);
-  const assistant = createLiveAssistant({ client: () => mock.client, store: () => store, domain: () => domain, model: 'claude-opus-5-5' });
+  const assistant = createLiveAssistant({ client: () => mock.client, store: () => store, domain: () => domain, desk: opts.desk, model: 'claude-opus-5-5' });
   return { store, domain, assistant, ...mock };
 }

@@ -22,6 +22,7 @@ import {
 import type { Domain } from '../domain';
 import { getDomain } from '../domain/instance';
 import { getState } from '../domain/state';
+import { deskReader, type DeskReader } from '../desk';
 import { toMessage } from '../http';
 import { istDay } from '../rules';
 import { getStore } from '../store';
@@ -61,14 +62,29 @@ export interface TurnUsage {
 
 /* ---- Tools: every argument is validated before use; the user id always comes from the session ---- */
 
-type ToolOutcome = { ok: true; result: unknown } | { ok: false; error: string; message: string; details?: Record<string, unknown> };
+type ToolOutcome =
+  | { ok: true; result: unknown; isError?: boolean }
+  | { ok: false; error: string; message: string; details?: Record<string, unknown> };
+
+/** Desk use within one turn: the call count, and whether (and how old) desk data came back. */
+export interface DeskTurn {
+  calls: number;
+  /** null: no desk data yet; otherwise the age for the source block ("just now" or the digest's `as_of`). */
+  source: string | null;
+}
 
 interface ToolEnv {
   store: Store;
   domain: Domain;
   userId: string;
   now: Date;
+  /** The only way to the desk. Optional so item-tool tests need not pass one; a missing reader answers desk_not_connected. */
+  desk?: DeskReader;
+  deskTurn?: DeskTurn;
 }
+
+/** Desk tool calls allowed in one turn (4.8); the next gets the error result `desk_busy` without a desk call. */
+export const MAX_DESK_CALLS = 4;
 
 /** Strict copies of the 4.3 argument schemas: unknown keys are refused, not stripped. */
 const ARGS = {
@@ -80,6 +96,8 @@ const ARGS = {
   day_changed: DayChangedArgs.strict(),
   set_person_phone: SetPersonPhoneArgs.strict(),
   find_items: FindItemsToolArgs.strict(),
+  desk_overview: z.object({}).strict(),
+  desk_project: z.object({ query: z.string() }).strict(),
 };
 
 async function runOp(env: ToolEnv, op: string, args: unknown): Promise<ToolOutcome> {
@@ -123,6 +141,27 @@ async function findItems(env: ToolEnv, a: z.infer<typeof FindItemsToolArgs>): Pr
   return { ok: true, result: { items: found, count: found.length } };
 }
 
+/** Reader results that hold no desk data, only a code: sent with `is_error`, and they add no source block. */
+const DESK_FAILURES = new Set(['desk_not_connected', 'desk_key_off', 'desk_busy', 'desk_unreachable']);
+
+/**
+ * Runs one desk read. The result goes back exactly as the reader returned it (its JSON is never changed).
+ * Desk data in the result (a project, the overview, the digest, or the project list of not_found and ambiguous)
+ * makes the turn carry a source block.
+ */
+async function deskTool(env: ToolEnv, read: (desk: DeskReader) => Promise<unknown>): Promise<ToolOutcome> {
+  const turn = (env.deskTurn ??= { calls: 0, source: null });
+  if (turn.calls >= MAX_DESK_CALLS) return { ok: true, result: { error: 'desk_busy' }, isError: true };
+  turn.calls += 1;
+  const result = env.desk ? await read(env.desk) : { error: 'desk_not_connected' };
+  const r = result as { error?: unknown; as_of?: unknown } | null;
+  if (r === null || typeof r !== 'object' || DESK_FAILURES.has(String(r.error))) return { ok: true, result, isError: true };
+  // a stored digest's age replaces "just now", so the source line never claims fresher data than was used
+  if (typeof r.as_of === 'string') turn.source = r.as_of;
+  else turn.source ??= 'just now';
+  return { ok: true, result };
+}
+
 type Handler = (env: ToolEnv, input: unknown) => Promise<ToolOutcome>;
 
 /** Validates with `schema`, then runs. A failed validation is a `bad_request` tool result, never a write. */
@@ -158,6 +197,8 @@ const HANDLERS: Record<string, Handler> = {
     return out.ok ? { ok: true, result: withoutPhone(out.result) } : out;
   }),
   find_items: tool(ARGS.find_items, findItems),
+  desk_overview: tool(ARGS.desk_overview, (env) => deskTool(env, (desk) => desk.overview(env.userId, env.now))),
+  desk_project: tool(ARGS.desk_project, (env, a) => deskTool(env, (desk) => desk.project(env.userId, a.query, env.now))),
 };
 
 const DECLARED = new Set(TOOLS.map((t) => t.name));
@@ -180,6 +221,8 @@ export interface LiveAssistantOptions {
   client?: () => MessagesClient;
   store?: () => Store;
   domain?: () => Domain;
+  /** The desk reader for one turn. Default: the desk service's reader over the turn's store (`getDeskReader()` in production). */
+  desk?: (store: Store) => DeskReader;
   /** Default: `ACE_MODEL`, else `claude-opus-5-5`. */
   model?: string;
 }
@@ -211,6 +254,7 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
   const makeClient = opts.client ?? defaultClient;
   const storeOf = opts.store ?? getStore;
   const domainOf = opts.domain ?? getDomain;
+  const deskOf = opts.desk ?? ((store: Store) => deskReader(store));
 
   return {
     async reply(userId, text, now) {
@@ -241,7 +285,8 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
         });
         const messages = turnMessages(history, stateText, text);
         const client = makeClient();
-        const env: ToolEnv = { store, domain, userId, now };
+        // The desk is reached only through the reader, only inside a tool call; the state block holds no desk data.
+        const env: ToolEnv = { store, domain, userId, now, desk: deskOf(store), deskTurn: { calls: 0, source: null } };
 
         for (let call = 0; call < MAX_CALLS; call++) {
           const res = await client.messages.create(requestFor(model, messages));
@@ -266,10 +311,10 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
             const results: ToolResultBlockParam[] = [];
             for (const c of calls) {
               const out = await runTool(env, c.name, c.input);
-              usage.tools.push({ name: c.name, ok: out.ok });
+              usage.tools.push({ name: c.name, ok: out.ok && !out.isError });
               results.push(
                 out.ok
-                  ? { type: 'tool_result', tool_use_id: c.id, content: JSON.stringify(out.result) }
+                  ? { type: 'tool_result', tool_use_id: c.id, content: JSON.stringify(out.result), ...(out.isError ? { is_error: true } : {}) }
                   : {
                       type: 'tool_result',
                       tool_use_id: c.id,
@@ -289,7 +334,8 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
             .join('');
           const reply = parseReply(finalText);
           if (!reply) return failureBlocks();
-          return buildBlocks(reply, { store, userId, now });
+          const deskSource = env.deskTurn?.source ?? null;
+          return buildBlocks(reply, { store, userId, now, deskSource: deskSource === null ? null : `Sthyra Desk · ${deskSource}` });
         }
         return failureBlocks();
       };
