@@ -4,17 +4,46 @@ import { clip } from './suggest';
 
 // What the model may see of the desk (4.12). Each kept field is named here; nothing is copied wholesale,
 // so a field the desk adds later, or one on the never-sent list, cannot get through.
-// Every string becomes one line of at most 120 characters.
+// Every string becomes one line of at most 120 characters, with email-, phone- and tax-id-shaped text masked
+// first (a contact typed into a task title or a note), and every list holds at most 20 entries.
 
 const MAX_TEXT = 120;
+/** The most entries of any list the model sees. */
+export const MODEL_LIST_MAX = 20;
 
-/** One line, at most 120 characters. */
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
+/** GSTIN: 2 digits, 5 letters, 4 digits, a letter, a letter or digit, Z, a letter or digit. A whole token. */
+const GSTIN = /(?<![A-Za-z0-9])\d{2}[A-Za-z]{5}\d{4}[A-Za-z][A-Za-z0-9][Zz][A-Za-z0-9](?![A-Za-z0-9])/g;
+/** PAN: 5 letters, 4 digits, a letter. A whole token. */
+const PAN = /(?<![A-Za-z0-9])[A-Za-z]{5}\d{4}[A-Za-z](?![A-Za-z0-9])/g;
+/**
+ * A phone: an optional `+`, then 10 to 15 digits with at most one space, dash, dot or bracket between two digits
+ * (a bracket may sit next to a space or a dash: `+91 (98450) 00000`). The run must not go on into more digits, so
+ * dates, amounts with commas, short numbers and codes like TULA-0042 are left alone.
+ */
+const PHONE = /(?<!\d[ .()-]{0,2})(?<![\d+])\+?\(?\d(?:[ .-]?[()]?[ .-]?\d){9,14}(?![ .()-]{0,2}\d)/g;
+
+/** A date inside a run of digits (`2026-12-07 10:30` is ten digits): such a run is a date and time, not a phone. */
+const DATE_IN_RUN = /(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|[12]\d|3[01])[-.](?:0[1-9]|1[0-2])[-.](?:19|20)\d{2}/;
+
+/** Masks contact and tax-id shapes in free text: `[email]`, `[tax id]`, `[phone]`. */
+export function mask(s: string): string {
+  return s
+    .replace(EMAIL, '[email]')
+    .replace(GSTIN, '[tax id]')
+    .replace(PAN, '[tax id]')
+    .replace(PHONE, (run) => (DATE_IN_RUN.test(run) ? run : '[phone]'));
+}
+
+/** One line, masked, at most 120 characters. */
 export function line(s: string): string;
 export function line(s: string | null | undefined): string | null;
 export function line(s: string | null | undefined): string | null {
   if (s === null || s === undefined) return null;
-  return clip(s.replace(/\s+/g, ' ').trim(), MAX_TEXT);
+  return clip(mask(s.replace(/\s+/g, ' ').trim()), MAX_TEXT);
 }
+
+const cap = <T>(list: readonly T[]): T[] => list.slice(0, MODEL_LIST_MAX);
 const num = (n: number | null | undefined): number | null => (typeof n === 'number' && Number.isFinite(n) ? n : null);
 const bool = (b: boolean | null | undefined): boolean | null => (typeof b === 'boolean' ? b : null);
 
@@ -48,7 +77,7 @@ export function overviewForModel(overview: unknown) {
   return {
     today: line(o.today),
     counts: counts(o.counts),
-    projects: o.projects.slice(0, 30).map((p) => ({
+    projects: cap(o.projects).map((p) => ({
       code: line(p.code),
       name: line(p.name),
       client_name: line(p.client_name),
@@ -61,9 +90,9 @@ export function overviewForModel(overview: unknown) {
       waiting: line(p.waiting),
       waiting_on_client: bool(p.waiting_on_client),
     })),
-    late: o.deadlines.late.slice(0, 20).map(deadline),
-    this_week: o.deadlines.week.slice(0, 20).map(deadline),
-    next_week: (o.deadlines.next ?? []).slice(0, 20).map(deadline),
+    late: cap(o.deadlines.late).map(deadline),
+    this_week: cap(o.deadlines.week).map(deadline),
+    next_week: cap(o.deadlines.next ?? []).map(deadline),
   };
 }
 
@@ -72,8 +101,8 @@ export function digestForModel(digest: DeskDigest, asOf: string) {
   return {
     as_of: asOf,
     counts: counts(digest.counts),
-    late: digest.deadlines.late.slice(0, 20).map(deadline),
-    this_week: digest.deadlines.week.slice(0, 20).map(deadline),
+    late: cap(digest.deadlines.late).map(deadline),
+    this_week: cap(digest.deadlines.week).map(deadline),
   };
 }
 
@@ -87,7 +116,7 @@ export function projectForModel(project: unknown) {
       const y = b.due_on ?? '9999-99-99';
       return x < y ? -1 : x > y ? 1 : 0;
     })
-    .slice(0, 25);
+    .slice(0, MODEL_LIST_MAX);
   return {
     code: line(p.code),
     name: line(p.name),
@@ -109,7 +138,7 @@ export function projectForModel(project: unknown) {
     late_days: num(p.late_days),
     forecast: line(p.forecast),
     waiting: line(p.waiting),
-    contacts: (p.client?.contacts ?? []).map((c) => ({
+    contacts: cap(p.client?.contacts ?? []).map((c) => ({
       name: line(c.name),
       role: line(c.role),
       access: line(c.access),
@@ -117,7 +146,7 @@ export function projectForModel(project: unknown) {
     })),
     contract: p.contract ? { value: num(p.contract.value), status: line(p.contract.status), signed_on: line(p.contract.signed_on) } : null,
     terms: p.terms ? { rounds: num(p.terms.rounds), reply_days: num(p.terms.reply_days) } : null,
-    invoices: (p.invoices ?? []).map((i) => ({
+    invoices: cap(p.invoices ?? []).map((i) => ({
       milestone: line(i.milestone),
       amount: num(i.amount),
       raise_on: line(i.raise_on),
@@ -125,7 +154,7 @@ export function projectForModel(project: unknown) {
       due_on: line(i.due_on),
       paid_on: line(i.paid_on),
     })),
-    deliverables: (p.deliverables ?? []).map((d) => ({
+    deliverables: cap(p.deliverables ?? []).map((d) => ({
       kind: line(d.kind),
       status: line(d.status),
       round: num(d.round),
@@ -137,7 +166,7 @@ export function projectForModel(project: unknown) {
       client_replied_on: line(d.client_replied_on),
       approved_on: line(d.approved_on),
     })),
-    milestones: (p.milestones ?? []).map((m) => ({
+    milestones: cap(p.milestones ?? []).map((m) => ({
       name: line(m.name),
       due_on: line(m.due_on),
       done: bool(m.done),
@@ -153,7 +182,7 @@ export function projectForModel(project: unknown) {
       status: line(t.status),
       note: line(t.note),
     })),
-    team: (p.team ?? []).map((t) => ({ user_name: line(t.user_name), role: line(t.role) })),
+    team: cap(p.team ?? []).map((t) => ({ user_name: line(t.user_name), role: line(t.role) })),
   };
 }
 

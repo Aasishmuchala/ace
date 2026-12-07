@@ -6,12 +6,14 @@ export { parseConnectCode, deskAllowedHosts, DESK_KEY_PATTERN, DEFAULT_DESK_HOST
 export { sealKey, openKey, loadDeskSecret } from './crypto';
 export { liveDesk, isDeskPath, retryAfterSeconds, type DeskClient, type LiveDeskOptions } from './client';
 export { fakeDesk, fakeDeskStatus, setFakeDeskMode, resetFakeDesk, FAKE_DESK_MODES, type FakeDeskMode } from './fake';
-export { overviewForModel, projectForModel, digestForModel, type OverviewForModel, type ProjectForModel } from './model';
+export { overviewForModel, projectForModel, digestForModel, mask, MODEL_LIST_MAX, type OverviewForModel, type ProjectForModel } from './model';
 export { toDigest } from './digest';
 export { deskCard, ageLabel, clip, type DeskConnectionView } from './card';
 export { deskSuggestions, findSuggestion, type SuggestionTarget } from './suggest';
 export { DeskError, DESK_MESSAGES, type DeskErrorCode } from './errors';
 export {
+  CONNECT_REFUSALS,
+  CONNECT_WINDOW_MS,
   connectDesk,
   refreshDesk,
   ensureDesk,
