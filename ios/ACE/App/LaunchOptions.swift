@@ -1,7 +1,8 @@
 import ACEKit
 import Foundation
 
-/// Launch arguments, read once. Used by UI tests and `scripts/shots.sh`.
+/// Launch arguments, read once. Used by UI tests and `scripts/shots.sh`. Debug builds only: a Release build reads
+/// none, so no argument can point it at another server or switch it to the dev session.
 ///
 /// - `-ACEFixture <name>`: no network; serve the bundled `fixtures/state.<name>.json` (any name that is bundled)
 ///   with `messages.design.json`.
@@ -20,7 +21,11 @@ struct LaunchOptions: Sendable {
     var now: String?
     var specimen = false
 
+    #if DEBUG
     static let current = LaunchOptions(arguments: ProcessInfo.processInfo.arguments)
+    #else
+    static let current = LaunchOptions(arguments: [])
+    #endif
 
     init(arguments: [String]) {
         func value(_ flag: String) -> String? {
