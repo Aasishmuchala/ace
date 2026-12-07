@@ -5,8 +5,8 @@
 ACE_BASE_URL_PROD = https:/$()/ace-inky-six.vercel.app
 
 // Public values meant for apps; filled by T20. The publishable key is not a secret.
-SUPABASE_URL =
-SUPABASE_PUBLISHABLE_KEY =
+SUPABASE_URL = https:/$()/hfdyiilutcwjcyrugsnq.supabase.co
+SUPABASE_PUBLISHABLE_KEY = sb_publishable_FTFAmYv0TCCU3mD920YL7Q_7oIY9GvC
 
 // DEVELOPMENT_TEAM lives in the untracked Local.xcconfig (needed only to run on a real iPhone).
 #include? "Local.xcconfig"
