@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { createLiveAssistant } from '../assistant/live';
+import { deskEnv } from '../desk';
 import { createDomain } from '../domain';
 import { DEMO_NOW, seedDesign } from '../store/seed';
 import { getStore } from '../store';
@@ -10,8 +11,8 @@ import type { AdminUsers, SelftestDeps } from './selftest';
 
 /** The real dependencies of the self-test routes (Supabase mode only). */
 
-// Children first: items point at people.
-const TABLES = ['items', 'people', 'messages', 'calendar_blocks', 'devices', 'connector_tokens', 'settings'] as const;
+// Children first: items point at people, and desk_handled points at items.
+const TABLES = ['desk_handled', 'desk_connections', 'items', 'people', 'messages', 'calendar_blocks', 'devices', 'connector_tokens', 'settings'] as const;
 
 function realAdmin(): AdminUsers {
   const db = getSupabaseClient();
@@ -97,6 +98,7 @@ export function realSelftestDeps(origin: string): SelftestDeps {
       return restCall(table, query, publishableKey());
     },
     assistant: createLiveAssistant(),
+    desk: () => deskEnv(),
     now: () => new Date(),
     secrets: () => [process.env.CRON_SECRET, process.env.SUPABASE_SECRET_KEY, process.env.SUPABASE_PUBLISHABLE_KEY, process.env.ANTHROPIC_API_KEY].filter((s): s is string => !!s),
   };
@@ -107,6 +109,7 @@ export function realEvalDeps(): EvalDeps {
     admin: realAdmin(),
     store: getStore(),
     assistant: createLiveAssistant(),
+    deskAssistant: (store, desk) => createLiveAssistant({ store: () => store, desk: () => desk }),
     now: new Date(DEMO_NOW),
     seed: (store, userId) => seedDesign(rekeyed(store), userId),
   };

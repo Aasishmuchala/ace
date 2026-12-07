@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Assistant } from '../assistant';
 import type { Domain } from '../domain';
 import { mintConnectorToken } from '../auth/connector';
+import { connectDesk, DeskError, openKey, sealKey, type DeskEnv } from '../desk';
 import { addDays, istDay } from '../rules';
 import { runStoreContract } from '../store/contract';
 import type { ItemRow, Store } from '../store/types';
@@ -37,6 +38,11 @@ export interface SelftestDeps {
   origin: string;
   http(url: string, init: RequestInit): Promise<Response>;
   assistant: Assistant;
+  /**
+   * The desk the desk checks use: the server's own settings (`deskEnv()`) in production. Its `client` is the only
+   * way the self-test reaches the desk, so a test passes a client whose fetch is a fake and no socket is opened.
+   */
+  desk(): DeskEnv;
   now(): Date;
   /** Values that must never appear in the report. */
   secrets?(): string[];
@@ -67,9 +73,18 @@ export const CHECK_NAMES = [
   'REST devices refused',
   'REST with the publishable key alone returns nothing',
   'connector isolation',
+  'desk: foreign address refused',
+  'desk: real address with a random key answers key_off',
+  'desk: seal and open round trip',
+  'desk: REST desk_connections and desk_handled return no rows',
+  'desk: sealing secret is ready',
   'assistant turn',
   'cleanup',
 ] as const;
+
+/** A well-formed desk key that no desk has ever issued: `desk_` and 40 characters of the key alphabet. */
+const randomDeskKey = () => `desk_${randomBytes(40).toString('base64url').slice(0, 40)}`;
+const connectCode = (address: string, key: string) => JSON.stringify({ app: 'sthyra-desk', v: 1, address, key });
 
 interface TempUser {
   label: string;
@@ -324,6 +339,101 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
         lines.push(`${me}: 4 calls HTTP 200, own marker seen, none of ${other}'s; /api/state 401`);
       }
       return lines.join('; ');
+    });
+
+    // The desk section. Each check builds what it needs inside its own run, so a throw in one never skips the rest or the cleanup.
+    // Everything random below goes into `keys`, so no detail line can carry it.
+    await run('desk: foreign address refused', async () => {
+      const id = need(a);
+      const key = randomDeskKey();
+      keys.push(key);
+      let code: string | null = null;
+      try {
+        await connectDesk(d.store, id, connectCode('https://evil.example/api/v1', key), d.now(), d.desk());
+      } catch (e) {
+        code = e instanceof DeskError ? e.code : msgOf(e);
+      }
+      if (await d.store.getDesk(id)) {
+        await d.store.deleteDesk(id);
+        throw new Error('a desk row was stored for a foreign address');
+      }
+      if (code !== 'bad_address') throw new Error(`answered ${code ?? 'no error'}, expected bad_address`);
+      return 'https://evil.example/api/v1 answered bad_address; no desk row stored';
+    });
+
+    await run('desk: real address with a random key answers key_off', async () => {
+      // ONE outbound desk call per run: never looped, never retried (the desk locks an address out after 30 refused keys in 10 minutes).
+      const id = need(a);
+      const env = d.desk();
+      const host = env.allowedHosts[0];
+      if (host === undefined) throw new Error('no allowed desk host is set');
+      const key = randomDeskKey();
+      keys.push(key);
+      let code: string | null = null;
+      try {
+        await connectDesk(d.store, id, connectCode(`https://${host}/api/v1`, key), d.now(), env);
+      } catch (e) {
+        code = e instanceof DeskError ? e.code : msgOf(e);
+      }
+      if (await d.store.getDesk(id)) {
+        await d.store.deleteDesk(id);
+        throw new Error('a desk row was stored for a random key');
+      }
+      if (code !== 'desk_key_off') throw new Error(`answered ${code ?? 'no error'}, expected desk_key_off`);
+      return `${host} answered desk_key_off to a random key (one call); no desk row stored`;
+    });
+
+    await run('desk: seal and open round trip', async () => {
+      const id = need(a);
+      const secret = d.desk().secret();
+      const plain = randomDeskKey();
+      keys.push(plain);
+      const sealed = sealKey(plain, id, secret);
+      keys.push(sealed);
+      if (!/^v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}$/.test(sealed)) throw new Error('the sealed text has the wrong shape');
+      if (openKey(sealed, id, secret) !== plain) throw new Error('opening gave back a different key');
+      return 'sealed with the real secret, shape v1.iv.ciphertext.tag, opens to the same key';
+    });
+
+    await run('desk: REST desk_connections and desk_handled return no rows', async () => {
+      const id = need(a);
+      const token = needToken(a);
+      // Plant one row in each table for A, so "no rows" is a refusal and not just an empty table.
+      const now = d.now().toISOString();
+      const plain = randomDeskKey();
+      keys.push(plain);
+      const sealed = sealKey(plain, id, d.desk().secret());
+      keys.push(sealed);
+      const lines: string[] = [];
+      let bad = false;
+      try {
+        await d.store.putDesk(id, {
+          address: 'https://sthyra-desk.invalid/api/v1', key_prefix: plain.slice(0, 10), desk_name: null, status: 'ok', connected_at: now,
+          last_ok_at: null, retry_at: null, refresh_tried_at: null, digest: null, digest_at: null, key_cipher: sealed,
+        });
+        await d.store.putHandled(id, { ref: 'selftest', outcome: 'skipped', item_id: null, created_at: now });
+        for (const table of ['desk_connections', 'desk_handled']) {
+          const res = await d.rest(table, 'select=user_id', token);
+          const rows = rowsOf(res.body).length;
+          if (res.status === 200 && rows > 0) bad = true;
+          lines.push(`${table} HTTP ${res.status}${res.status === 200 ? `, ${rows} rows` : ''}`);
+        }
+      } finally {
+        await d.store.deleteDesk(id);
+      }
+      if (bad) throw new Error(`rows came back: ${lines.join('; ')}`);
+      return lines.join('; ');
+    });
+
+    await run('desk: sealing secret is ready', async () => {
+      let secretOk = false;
+      try {
+        secretOk = d.desk().secret().length === 32;
+      } catch {
+        secretOk = false;
+      }
+      if (!secretOk) throw new Error('secret_ok is false: DESK_KEY_SECRET is missing or not 32 bytes');
+      return 'secret_ok true';
     });
 
     await run('assistant turn', async () => {

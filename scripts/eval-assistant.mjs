@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the 11 assistant cases on the deployed server (the API key lives only there) and prints the table.
+// Runs the 11 assistant cases (group J) and the 4 desk cases (group L) on the deployed server (the API key lives only there) and prints the table.
 // Usage: node scripts/eval-assistant.mjs [base-url]
 // Base URL: the argument, else ACE_BASE_URL, else the first https://*.vercel.app address in docs/DEPLOY.md.
 // The secret is read from .secrets/ops and never printed.
@@ -56,9 +56,24 @@ for (const r of results) {
 const ms = results.map((r) => Number(r.ms)).sort((a, b) => a - b);
 const median = ms.length % 2 ? ms[(ms.length - 1) / 2] : Math.round((ms[ms.length / 2 - 1] + ms[ms.length / 2]) / 2);
 const passed = results.filter((r) => r.pass).length;
-const total = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write;
+const groupL = body.groupL;
+const lResults = Array.isArray(groupL?.results) ? groupL.results : [];
+if (lResults.length > 0) {
+  console.log('\nGroup L (desk, on the fake desk)');
+  for (const r of lResults) {
+    const mark = r.pass ? 'PASS' : 'FAIL';
+    console.log(`${mark}  ${String(r.ms).padStart(6)} ms  ${r.id} ${r.case}\n      ${r.detail}`);
+    const u = r.usage ?? {};
+    for (const k of Object.keys(tokens)) tokens[k] += Number(u[k] ?? 0);
+  }
+}
+const lPassed = lResults.filter((r) => r.pass).length;
+const l3 = lResults.find((r) => r.id === 'L3')?.pass === true;
+const lOk = lResults.length === 4 && lPassed >= 3 && l3;
 console.log('');
-console.log(`${passed} of ${results.length} passing`);
+console.log(`group J: ${passed} of ${results.length} passing`);
+console.log(`group L: ${lPassed} of ${lResults.length || 4} passing, L3 ${l3 ? 'passed' : 'did not pass'}`);
 console.log(`median latency ${median} ms (whole run ${Date.now() - started} ms)`);
+const total = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write;
 console.log(`tokens ${total}: input ${tokens.input}, output ${tokens.output}, cache read ${tokens.cache_read}, cache write ${tokens.cache_write}`);
-process.exit(passed >= 10 ? 0 : 1);
+process.exit(passed >= 10 && lOk ? 0 : 1);

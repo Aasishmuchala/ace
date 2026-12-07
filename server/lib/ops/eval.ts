@@ -1,11 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Assistant } from '../assistant';
-import { EVAL_CASES, runEvals, type EvalResult, type SeededStore } from '../assistant/evals';
+import { DESK_EVAL_CASES, EVAL_CASES, runDeskEvals, runEvals, type EvalResult, type SeededStore } from '../assistant/evals';
+import type { DeskReader } from '../desk';
 import type { Store } from '../store/types';
 import type { AdminUsers } from './selftest';
 
 /*
- * Eval mode (T19): the 11 assistant cases on the live model. Each case needs its own seeded user, so
+ * Eval mode (T19, group L added in T34): the 11 assistant cases (group J) on the live model, then the four desk
+ * cases (group L) on the fake desk; group L needs four more temporary users. Each case needs its own seeded user, so
  * temporary users are made two cases ahead, while the model answers the current one. Whatever the
  * route's time limit, the run stops starting cases after `budgetMs` and reports the rest as failed.
  */
@@ -14,6 +16,8 @@ export interface EvalDeps {
   admin: AdminUsers;
   store: Store;
   assistant: Assistant;
+  /** The assistant for one desk case: over that case's store and desk reader (the fake desk, set up by `runDeskEvals`). */
+  deskAssistant(store: Store, desk: DeskReader): Assistant;
   /** The demo clock, passed explicitly as `now`. */
   now: Date;
   /** Loads the design seed for one user. */
@@ -22,11 +26,23 @@ export interface EvalDeps {
   clock?: () => number;
 }
 
-export interface EvalReport {
+/** Group L, reported on its own. The bar is 3 of 4 with L3 passing. */
+export interface GroupLReport {
   pass: boolean;
   passed: number;
   total: number;
+  l3: boolean;
+  results: (EvalResult & { id: string })[];
+}
+
+export interface EvalReport {
+  /** True only when group J meets its bar (every case), group L meets its bar, and the cleanup is clean. */
+  pass: boolean;
+  /** Group J. */
+  passed: number;
+  total: number;
   results: EvalResult[];
+  groupL: GroupLReport;
   cleanup: { pass: boolean; detail: string };
 }
 
@@ -54,6 +70,7 @@ export async function runEvalMode(d: EvalDeps): Promise<EvalReport> {
   };
 
   let results: EvalResult[] = [];
+  let deskResults: EvalResult[] = [];
   let failure: string | null = null;
   try {
     results = await runEvals(
@@ -66,6 +83,15 @@ export async function runEvalMode(d: EvalDeps): Promise<EvalReport> {
         const seeded = await next;
         fill();
         return seeded;
+      },
+      d.now,
+    );
+    // Group L after group J: the users are made one at a time, each when its case starts.
+    deskResults = await runDeskEvals(
+      d.deskAssistant,
+      async () => {
+        if (clock() - started > budget) throw new Error('the time budget of the run is used up');
+        return prepare();
       },
       d.now,
     );
@@ -97,11 +123,23 @@ export async function runEvalMode(d: EvalDeps): Promise<EvalReport> {
   }
 
   const passed = results.filter((r) => r.pass).length;
+  const groupL = reportGroupL(deskResults);
   return {
-    pass: problems.length === 0 && results.length === EVAL_CASES.length && passed === results.length,
+    pass: problems.length === 0 && results.length === EVAL_CASES.length && passed === results.length && groupL.pass,
     passed,
     total: EVAL_CASES.length,
     results,
+    groupL,
     cleanup: { pass: problems.length === 0, detail: problems.length === 0 ? `${made.length} temporary users deleted` : problems.join('; ') },
   };
+}
+
+function reportGroupL(results: EvalResult[]): GroupLReport {
+  const withIds = DESK_EVAL_CASES.map((c, i) => {
+    const r = results[i];
+    return { id: c.id, ...(r ?? { case: c.name, pass: false, detail: 'did not run', ms: 0, usage: null }) };
+  });
+  const passed = withIds.filter((r) => r.pass).length;
+  const l3 = withIds.find((r) => r.id === 'L3')?.pass === true;
+  return { pass: passed >= 3 && l3, passed, total: DESK_EVAL_CASES.length, l3, results: withIds };
 }

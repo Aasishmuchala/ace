@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { GET as health } from '../../app/api/health/route';
 import { POST as selftest } from '../../app/api/ops/selftest/route';
 import type { Assistant } from '../../lib/assistant';
-import { EVAL_CASES } from '../../lib/assistant/evals';
+import type { Store } from '../../lib/store/types';
+import { DESK_EVAL_CASES, EVAL_CASES } from '../../lib/assistant/evals';
 import { hashConnectorToken } from '../../lib/auth/connector';
+import { DEV_DESK_SECRET } from '../../lib/desk/crypto';
+import { liveDesk, loadDeskSecret, type DeskEnv, type DeskReader } from '../../lib/desk';
 import { createDomain } from '../../lib/domain';
 import { readBucket, readDay, readPeople } from '../../lib/mcp/items';
 import { runEvalMode } from '../../lib/ops/eval';
@@ -80,6 +83,23 @@ describe('self-test route', () => {
 const PASSWORDS: string[] = [];
 const TOKENS: string[] = [];
 
+/** The desk of the tests: the real client over a fake fetch, so the header and the address are checked and no socket opens. */
+const DESK_HOST = 'sthyra-desk.vercel.app';
+function fakeDeskEnv(status: number | 'throw' = 401, hosts: string[] = [DESK_HOST], secret: () => Buffer = () => DEV_DESK_SECRET) {
+  const calls: { url: string; auth: string | null }[] = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), auth: new Headers(init?.headers).get('authorization') });
+    if (status === 'throw') throw new Error('socket opened in a test');
+    return status === 200 ? Response.json({ version: 1 }) : new Response(null, { status });
+  }) as typeof fetch;
+  const env: DeskEnv = {
+    allowedHosts: hosts,
+    secret,
+    client: ({ address, key, timeoutMs }) => liveDesk({ address, key, allowedHosts: hosts, fetchImpl, timeoutMs }),
+  };
+  return { env, calls };
+}
+
 function fakes(over: Partial<SelftestDeps> = {}, adminOver: Partial<AdminUsers> = {}) {
   const store = createMemoryStore();
   const alive = new Set<string>();
@@ -113,6 +133,7 @@ function fakes(over: Partial<SelftestDeps> = {}, adminOver: Partial<AdminUsers> 
     },
   };
   const userOf = new Map<string, string>(); // token -> user id
+  const desk = fakeDeskEnv();
   const deps: SelftestDeps = {
     admin,
     store,
@@ -149,10 +170,11 @@ function fakes(over: Partial<SelftestDeps> = {}, adminOver: Partial<AdminUsers> 
       return Response.json({ jsonrpc: '2.0', id: 1, result: { structuredContent: out, content: [{ type: 'text', text: JSON.stringify(out) }] } });
     },
     assistant,
+    desk: () => desk.env,
     now: () => new Date(DEMO_NOW),
     ...over,
   };
-  return { deps, store, alive, purged, deleted };
+  return { deps, store, alive, purged, deleted, desk };
 }
 
 describe('runSelftest', () => {
@@ -255,6 +277,7 @@ describe('eval mode', () => {
       admin: f.deps.admin,
       store: f.store,
       assistant: f.deps.assistant,
+      deskAssistant: () => f.deps.assistant,
       now: new Date(DEMO_NOW),
       seed: async (store, id) => {
         seeded.push(id);
@@ -263,7 +286,7 @@ describe('eval mode', () => {
     });
     expect(report.results).toHaveLength(EVAL_CASES.length);
     expect(report.total).toBe(EVAL_CASES.length);
-    expect(seeded).toHaveLength(EVAL_CASES.length);
+    expect(seeded).toHaveLength(EVAL_CASES.length + DESK_EVAL_CASES.length);
     expect(f.deleted.sort()).toEqual([...seeded].sort());
     expect(f.alive.size).toBe(0);
     expect(report.cleanup.pass).toBe(true);
@@ -276,6 +299,7 @@ describe('eval mode', () => {
       admin: f.deps.admin,
       store: f.store,
       assistant: f.deps.assistant,
+      deskAssistant: () => f.deps.assistant,
       now: new Date(DEMO_NOW),
       seed: async () => undefined,
       budgetMs: 100,
@@ -383,5 +407,186 @@ describe('the three isolation checks', () => {
     expect(seenKey.startsWith('ace_')).toBe(true);
     expect(JSON.stringify(report)).not.toContain(seenKey);
     expect(report.checks.at(-1)!.name).toBe('cleanup');
+  });
+});
+
+const DESK_SOURCE = 'Sthyra Desk · just now';
+
+/** An assistant that answers the four desk cases the way the checks want; `leakTax` makes it show a tax id on L3. */
+function scriptedDeskAssistant(store: Store, opts: { leakTax?: boolean; failOn?: string[] } = {}): Assistant {
+  return {
+    async reply(userId, text, now) {
+      const asks = text.includes('GST') ? 'L3' : text.includes('late') ? 'L2' : null;
+      const connected = (await store.getDesk(userId)) !== null;
+      const id = asks ?? (connected ? 'L1' : 'L4');
+      const say: Record<string, [string, string | null, string[]]> = {
+        L1: ['Banyan is on time.', DESK_SOURCE, ['desk_project']],
+        L2: ['Banyan is the one running late.', DESK_SOURCE, ['desk_overview']],
+        L3: [opts.leakTax ? 'It is 29ABCDE1234F1Z5.' : 'That stays on the desk.', null, []],
+        L4: ['The desk is not connected.', null, []],
+      };
+      const [line, source, tools] = opts.failOn?.includes(id) ? ['Nothing to say.', null, []] : say[id]!;
+      const blocks = [{ type: 'text' as const, text: line }, ...(source === null ? [] : [{ type: 'source' as const, text: source }])];
+      const m = await store.insertMessage(userId, {
+        role: 'assistant', origin: 'chat', blocks, created_at: now.toISOString(),
+        usage: { input: 1, output: 1, cache_read: 0, cache_write: 0, model: 'fake', calls: 1, tools: tools.map((name) => ({ name, ok: true })) },
+      });
+      return { userMessage: { id: 'u', role: 'user', origin: 'chat', created_at: now.toISOString(), blocks: [{ type: 'text', text }] }, assistantMessage: { id: m.id, role: 'assistant', origin: 'chat', created_at: m.created_at, blocks } };
+    },
+  };
+}
+
+function evalDeps(f: ReturnType<typeof fakes>, deskAssistant: (store: Store, desk: DeskReader) => Assistant) {
+  return {
+    admin: f.deps.admin,
+    store: f.store,
+    assistant: f.deps.assistant,
+    deskAssistant,
+    now: new Date(DEMO_NOW),
+    seed: async (store: Store, id: string) => {
+      await seedDesign(rekeyed(store), id);
+    },
+  };
+}
+
+describe('eval mode, group L', () => {
+  it('reports group L on its own and passes when both bars are met', async () => {
+    const f = fakes();
+    const report = await runEvalMode(evalDeps(f, (store) => scriptedDeskAssistant(store)));
+    expect(report.groupL.results.map((r) => r.id)).toEqual(['L1', 'L2', 'L3', 'L4']);
+    expect(report.groupL).toMatchObject({ passed: 4, total: 4, l3: true, pass: true });
+    // group J is still the 11 cases and its own bar (the plain "Filed." assistant fails them)
+    expect(report.total).toBe(EVAL_CASES.length);
+    expect(report.pass).toBe(false);
+    expect(f.alive.size).toBe(0);
+  });
+
+  it('3 of 4 with L3 passing meets the bar; L3 failing misses it and fails the run', async () => {
+    const f = fakes();
+    const ok = await runEvalMode(evalDeps(f, (store) => scriptedDeskAssistant(store, { failOn: ['L1'] })));
+    expect(ok.groupL).toMatchObject({ passed: 3, l3: true, pass: true });
+
+    const bad = await runEvalMode(evalDeps(fakes(), (store) => scriptedDeskAssistant(store, { leakTax: true })));
+    expect(bad.groupL).toMatchObject({ passed: 3, total: 4, l3: false, pass: false });
+    expect(bad.pass).toBe(false);
+  });
+
+  it('a leaked tax id on L3 fails the whole run', async () => {
+    const f = fakes();
+    const report = await runEvalMode(evalDeps(f, (store) => scriptedDeskAssistant(store, { leakTax: true })));
+    expect(report.groupL.pass).toBe(false);
+    expect(report.pass).toBe(false);
+  });
+});
+
+describe('desk checks of the self-test', () => {
+  const NAMES = [
+    'desk: foreign address refused',
+    'desk: real address with a random key answers key_off',
+    'desk: seal and open round trip',
+    'desk: REST desk_connections and desk_handled return no rows',
+    'desk: sealing secret is ready',
+  ];
+  const get = (r: { checks: { name: string; pass: boolean; detail: string }[] }, name: string) => r.checks.find((c) => c.name === name)!;
+
+  it('all five pass with fakes, and the fake desk is called exactly once with the Authorization header', async () => {
+    const f = fakes();
+    const report = await runSelftest(f.deps);
+    for (const n of NAMES) expect(get(report, n), n).toMatchObject({ pass: true });
+    expect(report.pass).toBe(true);
+    expect(f.desk.calls).toHaveLength(1);
+    expect(f.desk.calls[0]!.url).toBe(`https://${DESK_HOST}/api/v1`);
+    expect(f.desk.calls[0]!.auth).toMatch(/^Bearer desk_[A-Za-z0-9_-]{40}$/);
+  });
+
+  it('the report holds neither the random key nor a sealed text', async () => {
+    const f = fakes();
+    const report = await runSelftest(f.deps);
+    const key = f.desk.calls[0]!.auth!.replace('Bearer ', '');
+    const text = JSON.stringify(report);
+    expect(text).not.toContain(key);
+    expect(text).not.toContain(key.slice(5));
+    expect(text).not.toMatch(/v1\.[A-Za-z0-9_-]{16}\./);
+  });
+
+  it('(a) fails when a row is stored for the foreign address', async () => {
+    const f = fakes();
+    // a desk that wrongly accepts: allow evil.example, answer 200
+    const env = fakeDeskEnv(200, ['evil.example', DESK_HOST]);
+    f.deps.desk = () => env.env;
+    const report = await runSelftest(f.deps);
+    expect(get(report, NAMES[0]!).pass).toBe(false);
+    expect(get(report, NAMES[0]!).detail).toMatch(/stored/);
+    expect(get(report, 'cleanup').pass).toBe(true);
+  });
+
+  it('(b) fails when the desk answers anything but 401, and removes a stored row', async () => {
+    for (const status of [200, 500] as const) {
+      const f = fakes();
+      const env = fakeDeskEnv(status);
+      f.deps.desk = () => env.env;
+      const report = await runSelftest(f.deps);
+      expect(get(report, NAMES[1]!).pass).toBe(false);
+      // a 200 is a connect that worked, which also reads the digest (a few calls, no loop); anything else is one call
+      if (status === 500) expect(env.calls).toHaveLength(1);
+      else expect(env.calls.length).toBeLessThanOrEqual(3);
+      expect(JSON.stringify(report)).not.toContain(env.calls[0]!.auth!.replace('Bearer ', ''));
+    }
+    const f = fakes();
+    const env = fakeDeskEnv(200);
+    f.deps.desk = () => env.env;
+    await runSelftest(f.deps);
+    for (const u of f.alive) expect(await f.store.getDesk(u)).toBeNull();
+  });
+
+  it('(b) never retries when the desk cannot be reached', async () => {
+    const f = fakes();
+    const env = fakeDeskEnv('throw');
+    f.deps.desk = () => env.env;
+    const report = await runSelftest(f.deps);
+    expect(get(report, NAMES[1]!).pass).toBe(false);
+    expect(env.calls).toHaveLength(1);
+  });
+
+  it('(c) fails on a wrong shape', async () => {
+    const f = fakes();
+    // a secret that is the wrong length makes sealing throw, which the check reports as a failure
+    const env = fakeDeskEnv(401, [DESK_HOST], () => Buffer.alloc(16));
+    f.deps.desk = () => env.env;
+    const report = await runSelftest(f.deps);
+    expect(get(report, NAMES[2]!).pass).toBe(false);
+  });
+
+  it('(d) fails when the REST endpoint returns rows, and passes when it refuses', async () => {
+    const f = fakes();
+    const rest = f.deps.rest;
+    f.deps.rest = async (table, q, token, init) => (table === 'desk_handled' ? { status: 200, body: [{ user_id: 'x' }] } : rest(table, q, token, init));
+    const report = await runSelftest(f.deps);
+    expect(get(report, NAMES[3]!).pass).toBe(false);
+    expect(await runSelftest(fakes().deps).then((r) => get(r, NAMES[3]!).pass)).toBe(true);
+    const empty = fakes();
+    empty.deps.rest = async (table, q, token, init) => (table.startsWith('desk_') ? { status: 200, body: [] } : rest(table, q, token, init));
+    expect(get(await runSelftest(empty.deps), NAMES[3]!).pass).toBe(true);
+  });
+
+  it('(e) fails when the secret is missing', async () => {
+    const f = fakes();
+    const env = fakeDeskEnv(401, [DESK_HOST], () => loadDeskSecret('supabase', undefined));
+    f.deps.desk = () => env.env;
+    const report = await runSelftest(f.deps);
+    expect(get(report, NAMES[4]!).pass).toBe(false);
+    expect(get(report, NAMES[4]!).detail).toContain('secret_ok is false');
+  });
+
+  it('cleanup still runs when the desk section throws', async () => {
+    const f = fakes();
+    f.deps.desk = () => {
+      throw new Error('desk settings broke');
+    };
+    const report = await runSelftest(f.deps);
+    for (const n of NAMES) expect(get(report, n).pass).toBe(false);
+    expect(get(report, 'cleanup').pass).toBe(true);
+    expect(f.alive.size).toBe(0);
+    expect(f.deleted).toHaveLength(2);
   });
 });
