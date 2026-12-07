@@ -121,7 +121,9 @@ final class ThreadTests: XCTestCase {
         let last = text(app, "Your messages · 3 and 5 Dec")
         XCTAssertGreaterThan(bubble.frame.minY, last.frame.minY, "new bubble after the design messages")
         XCTAssertGreaterThan(bubble.frame.midX, element(app, "screen.thread").frame.midX, "bubble on the right")
-        XCTAssertTrue(filed.isHittable, "scrolled to the newest message")
+        // The thread scrolls to a new message with a short animation: wait for it rather than look at once.
+        let scrolled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: filed)
+        XCTAssertEqual(XCTWaiter().wait(for: [scrolled], timeout: 3), .completed, "scrolled to the newest message")
         XCTAssertFalse(app.buttons["thread.send"].exists, "field cleared after sending")
     }
 
