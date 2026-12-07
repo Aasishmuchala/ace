@@ -6,6 +6,12 @@ import Foundation
 @MainActor
 func makeVoiceEngine() -> any VoiceEngine {
     if LaunchOptions.current.isFixture { return UnavailableVoiceEngine() }
+    #if targetEnvironment(simulator)
+    // On this Mac the Simulator aborts inside CoreAudio when an app opens the microphone (seen in T22: "RPC timeout"
+    // in AURemoteIO), and the app cannot catch that. So in the Simulator the mic opens the keyboard, unless
+    // `-ACEVoiceLive` asks for the real engine. A real iPhone always gets the real engine.
+    if !ProcessInfo.processInfo.arguments.contains("-ACEVoiceLive") { return UnavailableVoiceEngine() }
+    #endif
     return OnDeviceVoiceEngine()
 }
 
