@@ -7,3 +7,6 @@ ACE_BASE_URL[sdk=iphoneos*] = $(ACE_BASE_URL_PROD)
 // Simulator debug builds may load http://localhost (added to the built Info.plist by a build phase).
 ACE_ALLOW_LOCAL_NETWORKING[sdk=iphonesimulator*] = YES
 ACE_ALLOW_LOCAL_NETWORKING[sdk=iphoneos*] = NO
+
+// The Apple push environment signed into ACE.push.entitlements when ACE_PUSH = YES.
+ACE_APS_ENVIRONMENT = development
