@@ -213,7 +213,7 @@ private struct SignOutSection: View {
             Button {
                 let model = model
                 model.isSettingsPresented = false
-                Task { await model.session.signOut() }
+                Task { await model.signOut() }
             } label: {
                 Text("Sign out").frame(maxWidth: .infinity)
             }

@@ -88,9 +88,22 @@ final class AppModel {
                 try await session.currentToken()
             }
         }
-        return AppModel(api: api, session: session, calendarSource: makeCalendarSource(),
-                        voiceEngine: makeVoiceEngine(), screen: options.screen ?? .brief,
-                        isFixture: options.isFixture)
+        let model = AppModel(api: api, session: session, calendarSource: makeCalendarSource(),
+                             voiceEngine: makeVoiceEngine(), screen: options.screen ?? .brief,
+                             isFixture: options.isFixture)
+        PushRegistrar.shared.attach(model, enabled: pushAllowed(options: options))
+        return model
+    }
+
+    /// Push never runs on fixtures, the sign-in stub or the dev session (UI tests must never meet the system
+    /// prompt), except the dev session with `-ACEPushTest`. The build's `ACEPush` decides the rest.
+    private static func pushAllowed(options: LaunchOptions) -> Bool {
+        if options.isFixture { return false }
+        #if DEBUG
+        if SignInStub.isOn { return false }
+        if AppConfig.isLocalServer { return options.pushTest }
+        #endif
+        return true
     }
 
     /// Opens a URL with the system (WhatsApp, or Safari when WhatsApp is missing).
@@ -316,6 +329,15 @@ final class AppModel {
         isSettingsPresented = true
     }
 
+    // MARK: Session
+
+    /// Signs out: first removes this phone's push token from the server (best effort, a few seconds at most), then
+    /// drops the session. `sessionEnded` (after a 401) skips the device call, which could not go through.
+    func signOut(sessionEnded: Bool = false) async {
+        if !sessionEnded { await PushRegistrar.shared.signOut() }
+        await session.signOut()
+    }
+
     // MARK: Helpers
 
     private func nextRequest() -> Int {
@@ -335,7 +357,7 @@ final class AppModel {
         let apiError = (error as? ACEAPIError) ?? ACEAPIError.network("Could not reach ACE.")
         lastError = apiError
         if apiError.isUnauthorized, !isFixture {
-            await session.signOut()
+            await signOut(sessionEnded: true)
         }
     }
 }
