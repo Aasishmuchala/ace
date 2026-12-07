@@ -231,6 +231,8 @@ export class MemoryStore implements Store {
   }
 
   async upsertDevice(userId: string, device: Device) {
+    // apns_token is unique across all users (4.2): a token registered by a new owner leaves the old one
+    for (const [other, d] of this.users) if (other !== userId) d.devices.delete(device.apns_token);
     this.u(userId).devices.set(device.apns_token, clone(device));
   }
   async deleteDevice(userId: string, apnsToken: string) {
