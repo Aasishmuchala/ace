@@ -30,9 +30,10 @@ settings:
 packages:
   ACEKit:
     path: ACEKit
+  # Pinned: this library handles his password and session, so a fresh resolve must not pick up a newer 2.x.
   Supabase:
     url: https://github.com/supabase/supabase-swift
-    from: 2.50.0
+    exactVersion: 2.55.8
 
 targets:
   ACE:

@@ -5,14 +5,14 @@ import SwiftUI
 /// The session the app runs with:
 /// - `-ACESignInStub` (Debug builds only): a stub that starts signed out and accepts one made-up pair (`SignInStub`).
 /// - `-ACEFixture`, or a server on this Mac (simulator Debug builds, `-ACEBaseURL http://localhost...`): the dev
-///   session, always signed in with the local server's dev token.
+///   session, always signed in with the local server's dev token. Debug builds only: Release never builds it.
 /// - Otherwise: the Supabase session (email and password, kept in the Keychain, refreshed automatically).
 @MainActor
 func makeSessionStore() -> any SessionStore {
     #if DEBUG
     if SignInStub.isOn { return SignInStub.makeStore() }
-    #endif
     if LaunchOptions.current.isFixture || AppConfig.isLocalServer { return DevSessionStore() }
+    #endif
     let key = AppConfig.supabasePublishableKey
     guard let url = URL(string: AppConfig.supabaseURL), url.host != nil, !key.isEmpty else {
         return UnconfiguredSessionStore()

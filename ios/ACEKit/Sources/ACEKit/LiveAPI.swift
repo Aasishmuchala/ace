@@ -103,6 +103,9 @@ public final class LiveAPI: ACEAPI {
         if !query.isEmpty { components.queryItems = query }
         var req = URLRequest(url: components.url!)
         req.httpMethod = method
+        // The server gives an assistant turn 25 seconds (`TURN_BUDGET_MS` in `server/lib/assistant/live.ts`). The two
+        // numbers move together: this wait stays above that budget and under the route's 60 seconds, otherwise a reply
+        // the server stored is shown as failed and Retry files the message twice.
         req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let bearer: String

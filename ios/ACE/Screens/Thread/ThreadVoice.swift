@@ -1,13 +1,17 @@
 import Foundation
 
-/// Thread-only launch arguments, for UI tests and screenshots of the composer's states.
+/// Thread-only launch arguments, for UI tests and screenshots of the composer's states. Debug builds only.
 ///
 /// - `-ACEThreadVoice fake`: the composer uses `FakeVoiceEngine` instead of `model.voiceEngine`, so the mic opens
 ///   the listening state (levels and words are made up; stop gives "Call the bank").
 /// - `-ACEThreadVoice listening`: the same, and listening starts as soon as Thread appears.
 /// - `-ACEThreadDraft <text>`: the composer opens in the typing state with this text and the keyboard up.
 enum ThreadLaunch {
+    #if DEBUG
     static let arguments = ProcessInfo.processInfo.arguments
+    #else
+    static let arguments: [String] = []
+    #endif
 
     private static func value(_ flag: String) -> String? {
         guard let i = arguments.firstIndex(of: flag), i + 1 < arguments.count else { return nil }
