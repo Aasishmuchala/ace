@@ -5,6 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 port="${ACE_PORT:-4127}"
 export ACE_STORE=memory ACE_ASSISTANT=stub ACE_DEV_TOKEN=dev
+export CRON_SECRET="${CRON_SECRET:-dev-cron-secret-0123456789abcdef0123}"
 cd "$root/server"
 
 # Load the design seed once the server answers.

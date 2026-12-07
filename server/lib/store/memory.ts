@@ -239,6 +239,10 @@ export class MemoryStore implements Store {
   async listDevices(userId: string) {
     return [...this.u(userId).devices.values()].map(clone);
   }
+  /** Every user the store holds; each one has a settings value. */
+  async listUserIds() {
+    return [...this.users.keys()].sort();
+  }
 
   async insertConnectorToken(userId: string, token: ConnectorToken) {
     for (const d of this.users.values()) {

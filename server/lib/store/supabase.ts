@@ -215,6 +215,10 @@ export function createSupabaseStore(): Store {
       const res = await db().from('settings').upsert(values, { onConflict: 'user_id' }).select('*').single();
       return toSettings(ok('patchSettings', res) as Row);
     },
+    async listUserIds() {
+      const res = await db().from('settings').select('user_id').order('user_id', { ascending: true });
+      return (ok('listUserIds', res) as Row[]).map((r) => r.user_id as string);
+    },
 
     // ---- people ----
     async findPersonByName(userId, name) {

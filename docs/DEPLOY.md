@@ -59,3 +59,27 @@ The secret for every call is `.secrets/ops` (the same value as `CRON_SECRET`). T
 Time limit: the self-test route is allowed 300 seconds (`export const maxDuration = 300` in the route file, and the entry `app/api/ops/selftest/route.ts` in `server/vercel.json`, listed before the 60-second `app/api/**` entry). The eval run stops starting new cases after 270 seconds and reports the rest as failed.
 
 If a run is cut off before it deletes its users, delete them in the Supabase dashboard (Authentication, Users, emails starting `selftest-`) or run the self-test again after fixing the cause; the `cleanup` check shows how many are left.
+
+## Push and scheduled jobs
+
+No results are recorded here yet: the Apple push key does not exist (T26), and the delivery check is T28.
+
+Server settings (Production, names only): `CRON_SECRET` (already set), `APNS_BUNDLE_ID` (already set), and, once the key exists, `APNS_KEY_P8` (the full text of the `.p8` file, as a sensitive value; line breaks may be pasted as `\n`), `APNS_KEY_ID`, `APNS_TEAM_ID`. While any of the Apple settings is missing, each job still runs rollover and stores the day's message, sends nothing, and answers `{"ok":true,"sent":0}`.
+
+Schedules (`crons` in `server/vercel.json`, UTC; the free plan fires each one somewhere inside the following hour):
+
+| Job | Path | Schedule | IST |
+|---|---|---|---|
+| Morning brief | `/api/cron/brief` | `0 1 * * *` | 06:30 to 07:29 |
+| Evening close | `/api/cron/close` | `0 13 * * *` | 18:30 to 19:29 |
+
+Vercel sends `Authorization: Bearer ${CRON_SECRET}` to these paths by itself. Each job walks every user with a `settings` row: rollover, the push text (CONTRACT 4.6), one message with origin `brief` or `close` for today, and the push only when that message is new. The close job skips a user with nothing on today. A device Apple calls gone (status 410, `BadDeviceToken`, `Unregistered`) loses its row.
+
+Calling a job by hand:
+
+```
+curl -s -H "Authorization: Bearer $(cat ~/Desktop/ace/.secrets/ops)" "<url>/api/cron/brief"
+curl -s -H "Authorization: Bearer $(cat ~/Desktop/ace/.secrets/ops)" "<url>/api/cron/close"
+```
+
+A second call the same day stores nothing and sends nothing. Add `?force=1` to send the day's text again (still one message; this is for the delivery check in T28). Locally, `scripts/dev.sh` sets the development secret `dev-cron-secret-0123456789abcdef0123` (memory mode only), and the header `x-ace-now: <ISO>` sets the job's clock.

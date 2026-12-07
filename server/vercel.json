@@ -4,5 +4,9 @@
   "functions": {
     "app/api/ops/selftest/route.ts": { "maxDuration": 300 },
     "app/api/**": { "maxDuration": 60 }
-  }
+  },
+  "crons": [
+    { "path": "/api/cron/brief", "schedule": "0 1 * * *" },
+    { "path": "/api/cron/close", "schedule": "0 13 * * *" }
+  ]
 }

@@ -406,6 +406,13 @@ export async function runStoreContract(store: Store, userId: string): Promise<Co
     expect((await store.patchSettings(userId, { desk_prompt_dismissed: before })).desk_prompt_dismissed === before, 'restore');
   });
 
+  await check('settings: listUserIds lists the user once, sorted', async () => {
+    const ids = await store.listUserIds();
+    expect(ids.filter((id) => id === userId).length === 1, 'user listed once');
+    expect(ids.every((id, i) => i === 0 || (ids[i - 1] as string) < id), 'sorted');
+    return `${ids.length} users`;
+  });
+
   // Cleanup: whatever the checks above did, put back what the interface lets us.
   const cleanup: string[] = [];
   try {

@@ -133,6 +133,8 @@ export interface Store {
   // settings (a missing row reads as the defaults)
   getSettings(userId: string): Promise<Settings>;
   patchSettings(userId: string, patch: Partial<Settings>): Promise<Settings>;
+  /** The `user_id` of every settings row, sorted (the scheduled jobs walk these). */
+  listUserIds(): Promise<string[]>;
 
   // people (name match is case-insensitive)
   findPersonByName(userId: string, name: string): Promise<Person | null>;
