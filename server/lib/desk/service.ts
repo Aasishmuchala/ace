@@ -1,4 +1,4 @@
-import type { DeskCard } from '../contract';
+import { DeskDigest, type DeskCard } from '../contract';
 import type { AddItemArgs } from '../contract/ops';
 import type { z } from 'zod';
 import { storeMode } from '../http';
@@ -12,7 +12,7 @@ import { toDigest } from './digest';
 import { DeskError, type DeskErrorCode } from './errors';
 import { fakeDesk } from './fake';
 import { digestForModel, line, overviewForModel, projectForModel, type OverviewForModel, type ProjectForModel } from './model';
-import { parseClients, parseDeliverables, parseOverview, parseProjects, parseRoot, type DeskProjects } from './shape';
+import { parseClients, parseOverview, parseProjects, parseRoot, type DeskProjects } from './shape';
 import { clip, findSuggestion } from './suggest';
 
 /*
@@ -106,7 +106,8 @@ async function call<T>(
       await patch(store, userId, conn, { retry_at: secondsAfter(now, s) });
       throw new DeskError('desk_busy', s);
     }
-    if (code === 'not_found') {
+    // 404 means "no such project" only on a project path; on a fixed path the desk itself is missing (falls through)
+    if (code === 'not_found' && path.startsWith('/projects/')) {
       await patch(store, userId, conn, { last_ok_at: now.toISOString() });
       throw new DeskError('not_found');
     }
@@ -119,8 +120,16 @@ async function call<T>(
 /** Rebuilds the digest: `/overview` first, `/deliverables` only when that answered. */
 async function refreshDigest(store: Store, env: DeskEnv, userId: string, conn: DeskConnection, now: Date, timeoutMs?: number): Promise<void> {
   const overview = await call(store, env, userId, conn, '/overview', now, (raw) => (parseOverview(raw), raw), timeoutMs);
-  const deliverables = await call(store, env, userId, conn, '/deliverables', now, (raw) => (parseDeliverables(raw), raw), timeoutMs);
-  await patch(store, userId, conn, { digest: toDigest(overview, deliverables), digest_at: now.toISOString() });
+  // The digest is built and checked inside the call, so answers that do not make a digest (a date that is not a
+  // day) count as the desk not answering: nothing is stored, and the one-minute wait stops a refresh on every read.
+  const digest = await call(store, env, userId, conn, '/deliverables', now, (raw) => checkedDigest(overview, raw), timeoutMs);
+  await patch(store, userId, conn, { digest, digest_at: now.toISOString() });
+}
+
+function checkedDigest(overview: unknown, deliverables: unknown): DeskDigest {
+  const digest = DeskDigest.safeParse(toDigest(overview, deliverables));
+  if (!digest.success) throw new DeskError('desk_unreachable');
+  return digest.data;
 }
 
 /**
