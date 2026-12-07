@@ -45,7 +45,20 @@ function logFailure(req: Request | undefined, what: string): void {
   } catch {
     path = '-';
   }
-  console.error(`[ace] ${method} ${path} ${what}`);
+  emit(`${method} ${path}`, what);
+}
+
+/** The server's only error log: `[ace] <where> <what>`. */
+function emit(where: string, what: string): void {
+  console.error(`[ace] ${where} ${what}`);
+}
+
+/**
+ * The same line for a failure that never reaches `handle()`: a connector tool or an assistant tool, which answer
+ * their caller with a fixed sentence. `where` is `connector <tool>` or `assistant <tool>`.
+ */
+export function logToolFailure(caller: 'connector' | 'assistant', tool: string, e: unknown): void {
+  emit(`${caller} ${safe(tool)}`, failureTag(e));
 }
 
 function failureTag(e: unknown): string {

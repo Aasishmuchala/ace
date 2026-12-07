@@ -8,6 +8,7 @@ import { GET as health } from '../../app/api/health/route';
 import { GET as mcpGet, POST as mcpPost } from '../../app/api/mcp/route';
 import { GET as getState } from '../../app/api/state/route';
 import { GET as cronBrief } from '../../app/api/cron/brief/route';
+import { GET as cronClose } from '../../app/api/cron/close/route';
 import { mintConnectorToken } from '../../lib/auth/connector';
 import { runTool } from '../../lib/assistant/live';
 import { createDomain } from '../../lib/domain';
@@ -104,13 +105,44 @@ describe('a store failure', () => {
     for (const s of ['22008', 'insertItem', 'database error', 'Priya 98']) expect(text).not.toContain(s);
   });
 
-  it('the model gets the fixed sentence, not the store text', async () => {
+  it('the connector logs one line: connector, the tool, the error name, the store method and the code', async () => {
+    const { token } = await mintConnectorToken(getStore(), DEMO_USER_ID, 'test', new Date(NOW));
+    vi.spyOn(memoryStore, 'insertItem').mockRejectedValue(dbFailure('insertItem'));
+    const added = await mcpPost(req('/api/mcp', {
+      method: 'POST',
+      auth: `Bearer ${token}`,
+      body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ace_add_item', arguments: { kind: 'do', title: 'Call Priya' } } },
+    }));
+    expect(await added.text()).toContain('Something went wrong.');
+    expect(logs).toEqual(['[ace] connector ace_add_item StoreError insertItem 22008']);
+    // a read tool that fails outside the domain is logged the same way
+    logs.length = 0;
+    vi.spyOn(memoryStore, 'listItems').mockRejectedValue(dbFailure('listItems'));
+    const r = await mcpPost(req('/api/mcp', {
+      method: 'POST',
+      auth: `Bearer ${token}`,
+      body: { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ace_list_items', arguments: { bucket: 'all_open' } } },
+    }));
+    const text = await r.text();
+    expect(text).toContain('Something went wrong.');
+    expect(text).not.toContain('database error');
+    expect(logs).toEqual(['[ace] connector ace_list_items StoreError listItems 22008']);
+    for (const l of logs) for (const s of ['Priya', '9845', 'database error', token]) expect(l).not.toContain(s);
+  });
+
+  it('the model gets the fixed sentence, not the store text, and the server logs one line', async () => {
     const store = getStore();
     vi.spyOn(memoryStore, 'insertItem').mockRejectedValue(dbFailure('insertItem'));
     const out = await runTool({ store, domain: createDomain(store), userId: DEMO_USER_ID, now: new Date(NOW) }, 'add_item', { kind: 'do', title: 'Call Priya' });
-    expect(out).toMatchObject({ ok: false, error: 'server_error', message: 'Something went wrong.' });
+    expect(out).toEqual({ ok: false, error: 'server_error', message: 'Something went wrong.' });
     expect(JSON.stringify(out)).not.toContain('22008');
     expect(JSON.stringify(out)).not.toContain('database error');
+    expect(logs).toEqual(['[ace] assistant add_item StoreError insertItem 22008']);
+    logs.length = 0;
+    vi.spyOn(memoryStore, 'listPeople').mockRejectedValue(dbFailure('listPeople'));
+    const found = await runTool({ store, domain: createDomain(store), userId: DEMO_USER_ID, now: new Date(NOW) }, 'find_items', { query: 'Priya', include_closed: false });
+    expect(found).toEqual({ ok: false, error: 'server_error', message: 'Something went wrong.' });
+    expect(logs).toEqual(['[ace] assistant find_items StoreError listPeople 22008']);
   });
 });
 
@@ -136,6 +168,23 @@ describe('memory mode in production', () => {
       expect(logs).toHaveLength(answers.length);
       for (const l of logs) expect(l).toMatch(/^\[ace\] (GET|POST|-) (\/api\/[a-z/]+|-) memory mode is refused in production$/);
     }
+  });
+
+  it('the cron routes answer the same with the right secret, and no job runs', async () => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.ACE_STORE = 'memory';
+    process.env.CRON_SECRET = 'test-cron-secret-0123456789abcdef0123';
+    const users = vi.spyOn(memoryStore, 'listUserIds');
+    const devices = vi.spyOn(memoryStore, 'listDevices');
+    for (const [route, path] of [[cronBrief, '/api/cron/brief?force=1'], [cronClose, '/api/cron/close?force=1']] as const) {
+      expect(await ask(await route(req(path, { auth: `Bearer ${process.env.CRON_SECRET}` })))).toEqual({ status: 500, body: FIXED });
+    }
+    expect(users).not.toHaveBeenCalled();
+    expect(devices).not.toHaveBeenCalled();
+    expect(logs).toEqual([
+      '[ace] GET /api/cron/brief memory mode is refused in production',
+      '[ace] GET /api/cron/close memory mode is refused in production',
+    ]);
   });
 
   it('the dev routes stay 404 there', async () => {

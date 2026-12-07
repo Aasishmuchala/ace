@@ -24,7 +24,7 @@ import type { Domain } from '../domain';
 import { getDomain } from '../domain/instance';
 import { getState } from '../domain/state';
 import { deskReader, type DeskReader } from '../desk';
-import { toMessage } from '../http';
+import { logToolFailure, toMessage } from '../http';
 import { istDay } from '../rules';
 import { getStore } from '../store';
 import type { Store } from '../store/types';
@@ -112,6 +112,8 @@ const ARGS = {
 
 async function runOp(env: ToolEnv, op: string, args: unknown): Promise<ToolOutcome> {
   const out = await env.domain.runOp(env.userId, op, args, { now: env.now, actor: 'assistant' });
+  // a store failure: thrown to `runTool`, which logs it and answers the fixed sentence
+  if (!out.ok && out.cause !== undefined) throw out.cause;
   return out.ok ? { ok: true, result: out.result } : { ok: false, error: out.code, message: out.message, details: out.details };
 }
 
@@ -219,8 +221,9 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
   if (!handler) return { ok: false, error: 'unknown_tool', message: `There is no tool named "${name}".` };
   try {
     return await handler(env, input);
-  } catch {
-    return { ok: false, error: 'server_error', message: 'The tool failed.' };
+  } catch (e) {
+    logToolFailure('assistant', name, e);
+    return { ok: false, error: 'server_error', message: 'Something went wrong.' };
   }
 }
 
