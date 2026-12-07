@@ -284,6 +284,30 @@ Not fixed here: each needs a decision by the owner, a contract change, or produc
 | O12 | Low | `ios/project.yml:34-35` | The Supabase library, which handles his password and session, is taken at the newest 2.x on every fresh resolve (`from: 2.50.0`; this build got 2.55.8) and `Package.resolved` is not tracked. | Pin the version (`exactVersion`) or track `Package.resolved`. |
 | O13 | Note | T28 (not built) | For the push task: the device `env` must follow the build's `aps-environment`, because the server deletes a row when Apple answers `BadDeviceToken`; and registering once per install does not bring a token back after another user registered it. | Send `env` from the entitlement and register on every sign-in. |
 
+## After the review (T37 and T38)
+
+Two builders closed the open findings that needed no decision from the owner. The orchestrator checked both.
+
+| # | State | What was done |
+|---|---|---|
+| O1 | Closed (T37) | `ACE_DAILY_TURNS` (default 300) chat replies per user per IST day; after that his message is stored and the reply is a fixed sentence with no model call (`usage.error` `DailyCap`). |
+| O2 | Closed (T37) | After 5 keys the desk refused inside 10 minutes, or while a wait from a 429 holds, connect answers `desk_busy` without calling the desk. Kept in `desk_gate` (`0005_desk_gate.sql`, applied to the hosted project: ten tables, five policies, no table without row-level security, the public key alone gets 401). |
+| O3 | Open: the owner's decision | Unchanged. |
+| O4 | Open: the owner's decision | Unchanged. |
+| O5 | Closed in code (T37) | Each run first deletes temporary users older than 10 minutes whose email is exactly the generated shape; eval budget 220 seconds. The sweep against the real admin API is still to be seen in the first live self-test (T19). A self-test and an eval started at the same moment still fail each other's `cleanup` check, so run them one after the other. |
+| O6 | Closed (T37) | Email-, phone- and tax-id-shaped text is masked in every string the model gets from the desk, and every list holds at most 20 entries. Known gap: a run of digits that holds a date and a phone together with single spaces (`9845012345 2026-12-07`) is left as it is. |
+| O7 | Closed for Release builds (T38) | A Release build reads no launch argument and never builds the dev session. A build put on the phone with Xcode's Run is a Debug build and still obeys them; only an archived Release build has this protection. |
+| O8 | Closed (T37) | `server_error` always says "Something went wrong."; one log line per failure with the error's name, the store method and the database code, never the database's message. The connector's and the assistant's tools log the same line. |
+| O9 | Closed (T37) | Name at most 80, id at most 64, a date must exist, at most 14 days and 100 blocks a day. Through the connector the MCP library's own input check refuses first, so the caller gets an error result rather than `bad_request` with the plain sentence. |
+| O10 | Comment at both numbers (T37, T38) | The app's 30-second wait and the 25-second turn budget each point at the other. |
+| O11 | Closed (T37) | With `VERCEL_ENV` `production` and a store other than Supabase every route answers 500 and the dev routes 404, the cron routes included. |
+| O12 | Closed (T38) | `exactVersion: 2.55.8` in `ios/project.yml`. |
+| O13 | For T28 | Unchanged. |
+
+Seen by the T37 builder and left as they are: `runStoreContract` run twice on one user can fail about once in 336 pairs of runs (its day for daily messages can repeat; the self-test uses a fresh user each time); the `bad_request` message for an unknown operation repeats the caller's operation name; a missing Supabase setting throws a plain `Error`, so the log line says only `Error`.
+
+Checks after both merges: server `vitest run` 35 files, 523 tests; `tsc` 0; `next build` 0 (19 API routes); the hidden suite 385 of 385 before and after the merge; the orchestrator's own 58 checks of the masks, the date rule, the temporary-user pattern and the sweep (a dropped anchor and a missing age check were each caught when planted); package tests 63; a Release build launched with `-ACEFixture design -ACEScreen today -ACEBaseURL … -ACESignInStub` shows the sign-in screen.
+
 ## Commands run
 
 | Command | Result |

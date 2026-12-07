@@ -128,7 +128,7 @@ Added for the desk by migration `0004_desk.sql` (T31; the first three migrations
 | `desk_connections` | `user_id` (primary key), `address text not null`, `key_cipher text not null` (the sealed key, 4.12), `key_prefix text not null` (first 10 characters of the key), `desk_name text`, `status text not null default 'ok' check in ('ok','key_off')`, `connected_at timestamptz not null`, `last_ok_at timestamptz`, `retry_at timestamptz`, `refresh_tried_at timestamptz`, `digest jsonb`, `digest_at timestamptz` |
 | `desk_handled` | `ref text` (max 120), `outcome text check in ('added','skipped')`, `item_id uuid references items(id) on delete set null`, `created_at`; primary key `(user_id, ref)` and no `id` column |
 
-Both new tables have row-level security enabled and no policy (server only), like `devices` and `connector_tokens`. After `0004`: nine tables in `public`, still five policies.
+Both new tables have row-level security enabled and no policy (server only), like `devices` and `connector_tokens`. After `0004`: nine tables in `public`, still five policies. Added by `0005_desk_gate.sql` (T37): `desk_gate` (`user_id` primary key, `refused_at timestamptz[]` of at most 50 entries, `busy_until timestamptz`); row-level security on, no policy, server only. After `0005`: ten tables in `public`, still five policies.
 
 Meaning of buckets: Today = `do` items with `day = today`. Decide = open `decide`. Chase = open `chase` (they owe him). You owe = open `do` or `decide` with a `person_id`. Later = open `do` with `day is null`.
 
@@ -163,18 +163,20 @@ Rollover (`ensure_rollover`): once per IST day (guarded by `settings.last_rollov
 
 Error body: `{ "error": { "code": "...", "message": "...", "details": {...} } }`. HTTP: 400 `bad_request`, `missing_field`, `wrong_kind`, `bad_phone`; 401 `unauthorized`; 404 `not_found`; 409 `day_full`, `needs_choice`, `not_today`; 500 `server_error`. Desk codes (4.12): 400 `bad_code`, `bad_address`; 409 `desk_key_off`, `desk_not_connected`; 429 `desk_busy` (with `details.retry_in_s`); 502 `desk_unreachable`; 503 `desk_not_ready`. A desk problem is never answered with 401, because 401 tells the app to sign him out.
 
+`server_error` always carries the message "Something went wrong." and empty details; the server logs one line for it (`[ace] <where> <error name> <store method> <code>`), never a database message, a body, a header or a token (T37). Limits (T37): a person's name is at most 80 characters after trimming, an id at most 64, a date must exist; each refusal is `bad_request` with a plain sentence as its message.
+
 ### 4.4 Endpoints (app to server)
 
 Auth on all except health: `Authorization: Bearer <Supabase access token>`. In memory mode the bearer is the value of `ACE_DEV_TOKEN` and maps to the demo user.
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `GET /api/health` | none (no auth) | `{ok:true, store:"memory"|"supabase", assistant:"stub"|"live", version}` |
+| `GET /api/health` | none (no auth) | `{ok:true, store:"memory"|"supabase", assistant:"stub"|"live", version}` When `VERCEL_ENV` is `production` and `ACE_STORE` is not `supabase`, this and every other API route answers 500 `server_error`, and the dev routes 404 (T37). |
 | `GET /api/state` | | `State` (4.5) |
 | `POST /api/action` | `{op, args}` | `{ok:true, result, state}` or error |
-| `POST /api/assistant` | `{text}` | `{user_message, assistant_message, state}` |
+| `POST /api/assistant` | `{text}` | `{user_message, assistant_message, state}` Once the user has `ACE_DAILY_TURNS` (default 300) chat replies in the IST day of `now`, his message is stored and the reply is the single text block "That is the limit for today. It starts again tomorrow." (`usage.error` `DailyCap`), with no model call (T37). |
 | `GET /api/messages?before=<ISO>&limit=30` | | `{messages: Message[] (oldest first), has_more}` |
-| `PUT /api/calendar` | `{days:[{day, blocks:[{start_min,end_min}]}]}` | `{ok:true, state}`; replaces the blocks of each listed day |
+| `PUT /api/calendar` | `{days:[{day, blocks:[{start_min,end_min}]}]}` | `{ok:true, state}`; at most 14 days and at most 100 blocks a day (T37); replaces the blocks of each listed day |
 | `POST /api/devices` / `DELETE /api/devices` | `{apns_token, env}` | `{ok:true}` |
 | `POST /api/connector/token` | `{label}` | `{id, token}` (token shown once, format `ace_` + 43 base64url chars) |
 | `GET /api/connector/tokens` | | `[{id,label,created_at,last_used_at,revoked_at}]` |
@@ -184,7 +186,7 @@ Auth on all except health: `Authorization: Bearer <Supabase access token>`. In m
 | `POST /api/ops/selftest` | auth `Bearer ${CRON_SECRET}` | JSON report (T19) |
 | `POST /api/dev/reset` | `{seed:"design"|"empty"}`; memory mode only, 404 otherwise | `{ok:true}` |
 | `POST /api/mcp` | connector, auth `Bearer ace_...` | MCP Streamable HTTP |
-| `POST /api/desk/connect` (T31) | `{code}`: the scanned text or a pasted key, at most 600 characters | `{ok:true, state}`. Checks the code (4.12), then makes one `GET {address}` with the key (the answer must hold `version: 1`), seals and stores the key (replacing any earlier connection), refreshes the digest. A failed connect changes nothing. Errors: `bad_code`, `bad_address`, `desk_key_off`, `desk_busy`, `desk_unreachable`, `desk_not_ready`. |
+| `POST /api/desk/connect` (T31) | `{code}`: the scanned text or a pasted key, at most 600 characters | `{ok:true, state}`. Checks the code (4.12), then makes one `GET {address}` with the key (the answer must hold `version: 1`), seals and stores the key (replacing any earlier connection), refreshes the digest. A failed connect changes nothing. Errors: `bad_code`, `bad_address`, `desk_key_off`, `desk_busy`, `desk_unreachable`, `desk_not_ready`. After 5 refused keys (`desk_key_off` from the desk) by one user inside 10 minutes, or while a wait from a 429 during connect holds (600 s when the answer carries none), connect answers `desk_busy` with `details.retry_in_s` and does not call the desk; a successful connect clears both (T37). |
 | `GET /api/desk` (T31) | | `{connected, status, desk_name, host, key_prefix, connected_at, last_ok_at}`; nulls when not connected. Never the key or the sealed key. |
 | `POST /api/desk/refresh` (T31) | | `{ok:true, state}`; calls the desk at most once in 30 seconds, and not at all while the key is off |
 | `DELETE /api/desk` (T31) | | `{ok:true, state}`; deletes the connection row (key and digest) and sets `desk_prompt_dismissed` true |
@@ -317,7 +319,7 @@ Server rules on that reply: keep at most 3 lines, 6 rows, 3 buttons; keep only t
 
 Desk tools (added by T32; read only; always in the tool list, connected or not, so the list is the same on every request and totals ten):
 - `desk_overview` (no arguments): `overviewForModel` (4.12) of a live `/overview`. If the desk is busy or unreachable and a digest exists, the digest's counts and deadlines instead, with `as_of` set to the digest's age label.
-- `desk_project` (`query`: a project code, or part of a project or client name, 2 to 60 characters): a live `/projects`; an exact code match ignoring case wins, otherwise a case-insensitive match of `query` inside `name` or `client_name`. One match: a live `/projects/{code}` returned as `projectForModel` (4.12). None: `{error:"not_found", projects:[{code,name}]}` (at most 30). Several: `{error:"ambiguous", matches:[{code,name,client_name}]}`.
+- `desk_project` (`query`: a project code, or part of a project or client name, 2 to 60 characters): a live `/projects`; an exact code match ignoring case wins, otherwise a case-insensitive match of `query` inside `name` or `client_name`. One match: a live `/projects/{code}` returned as `projectForModel` (4.12). None: `{error:"not_found", projects:[{code,name}]}` (at most 20). Several: `{error:"ambiguous", matches:[{code,name,client_name}]}` (at most 20).
 - Error results: `desk_not_connected`, `desk_key_off`, `desk_busy`, `desk_unreachable`. At most 4 desk tool calls in one turn; a fifth gets the error result `desk_busy`.
 - When a desk tool returned data in the turn, the server adds a `source` block "Sthyra Desk · just now" (or "Sthyra Desk · {age}" when the digest was used), after any "Your messages" block.
 - There is no desk tool that writes, and no assistant tool that accepts a desk suggestion. The model never receives the key, a phone number, an email or a tax id (4.12).
@@ -341,7 +343,7 @@ The connector has no desk tool, and no tool result carries desk data, in version
 
 ### 4.10 Environment variables (server)
 
-`ACE_STORE` (`memory`|`supabase`), `ACE_ASSISTANT` (`stub`|`live`), `ACE_DEV_TOKEN` (memory mode only), `ACE_MODEL` (default `claude-opus-5-5`), `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `ANTHROPIC_API_KEY`, `CRON_SECRET`, `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`. Stage 6: `DESK_KEY_SECRET` (32 random bytes as base64; made by an agent and piped straight into Vercel as a sensitive value in T34; never printed and never stored on the Mac; if it is ever lost he simply scans a new code) and `DESK_ALLOWED_HOSTS` (comma-separated host names; default `sthyra-desk.vercel.app`).
+`ACE_STORE` (`memory`|`supabase`), `ACE_ASSISTANT` (`stub`|`live`), `ACE_DEV_TOKEN` (memory mode only), `ACE_MODEL` (default `claude-opus-5-5`), `ACE_DAILY_TURNS` (a whole number of at least 1; default 300; T37), `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `ANTHROPIC_API_KEY`, `CRON_SECRET`, `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`. Stage 6: `DESK_KEY_SECRET` (32 random bytes as base64; made by an agent and piped straight into Vercel as a sensitive value in T34; never printed and never stored on the Mac; if it is ever lost he simply scans a new code) and `DESK_ALLOWED_HOSTS` (comma-separated host names; default `sthyra-desk.vercel.app`).
 
 ### 4.11 Shell preamble for every command in this plan
 
@@ -404,9 +406,9 @@ Nothing else is kept: no money amounts, no contacts, no tax ids. A refresh happe
 - `desk_accept`, late reply: one live `GET /clients`. The contact is the first with `access` `approver` on the client whose `project_codes` holds the code, else that client's first contact. Runs `add_item {kind:'chase', title:"{kind} reply", person_name: the contact's name (or the client name when there is no contact), due_date: reply_due_on}`. If that person has no phone on file and the contact's `phone` passes `normalizePhone`, saves it; an existing phone is never overwritten. If `/clients` fails, the item is still made with the client name and no phone. `desk_accept`, late project: `add_item {kind:'decide', title}`. Then `desk_handled (ref, 'added', item_id)`. These two ops are the only way a desk fact becomes an item; connect, refresh and the assistant never create one.
 - Version 1 limit: a desk contact's phone number reaches Chase only through an accepted suggestion. A chase he dictates in the thread for a desk contact opens WhatsApp's own contact picker unless the number is already saved.
 
-**What the model may see** (fixed lists, built by naming each kept field; everything else is dropped; every string is cut to one line of at most 120 characters):
-- `overviewForModel(overview)`: `today`, `counts`, `projects[]` {`code, name, client_name, stage, percent_done, delivery, forecast, late, late_days, waiting, waiting_on_client`} (at most 30), `late[]`, `this_week[]`, `next_week[]`, each {`project_code, project_name, name, due_on, words`} (at most 20 each).
-- `projectForModel(project)`: `code, name, client_name, type, stage, start_on, delivery_on, delivered_on, manager_name, tasks_done, tasks_total, deliverables_approved, deliverables_total, next_milestone {name, due_on, words}, late, late_days, forecast, waiting`; `contacts[]` {`name, role, access, has_phone`}; `contract` {`value, status, signed_on`}; `terms` {`rounds, reply_days`}; `invoices[]` {`milestone, amount, raise_on, raised_on, due_on, paid_on`}; `deliverables[]` {`kind, status, round, rounds, first_draft_on, final_on, shared_on, reply_due_on, client_replied_on, approved_on`}; `milestones[]` {`name, due_on, done, state, words, tasks_done, tasks_total`}; `open_tasks[]` {`title, assignee_name, due_on, status, note`} (status not `done`, by `due_on`, at most 25); `team[]` {`user_name, role`}.
+**What the model may see** (fixed lists, built by naming each kept field; everything else is dropped; every string has email-, phone- and tax-id-shaped text (GSTIN, PAN) replaced by `[email]`, `[phone]`, `[tax id]`, then is cut to one line of at most 120 characters; every list holds at most 20 entries; T37):
+- `overviewForModel(overview)`: `today`, `counts`, `projects[]` {`code, name, client_name, stage, percent_done, delivery, forecast, late, late_days, waiting, waiting_on_client`} (at most 20), `late[]`, `this_week[]`, `next_week[]`, each {`project_code, project_name, name, due_on, words`} (at most 20 each).
+- `projectForModel(project)`: `code, name, client_name, type, stage, start_on, delivery_on, delivered_on, manager_name, tasks_done, tasks_total, deliverables_approved, deliverables_total, next_milestone {name, due_on, words}, late, late_days, forecast, waiting`; `contacts[]` {`name, role, access, has_phone`}; `contract` {`value, status, signed_on`}; `terms` {`rounds, reply_days`}; `invoices[]` {`milestone, amount, raise_on, raised_on, due_on, paid_on`}; `deliverables[]` {`kind, status, round, rounds, first_draft_on, final_on, shared_on, reply_due_on, client_replied_on, approved_on`}; `milestones[]` {`name, due_on, done, state, words, tasks_done, tasks_total`}; `open_tasks[]` {`title, assignee_name, due_on, status, note`} (status not `done`, by `due_on`, at most 20); `team[]` {`user_name, role`}.
 - Never sent to the model, whatever is asked: `gstin`, `pan`, `legal_name`, `billing_address`, `site_address`, `rera`, any `email`, any `phone`, every `id` field, the contract's `number`, `po_number`, `scope`, `usage` and `cancellation`, the free-text terms, documents, requirements, files, client comments, task note threads, `how_found`. The assistant's answer is "That stays on the desk."
 
 **Pinned exports** of `server/lib/desk/index.ts` (the hidden suite imports them): `parseConnectCode`, `sealKey`, `openKey`, `liveDesk`, `fakeDesk`, `overviewForModel`, `projectForModel`, `toDigest(overview, deliverables)`, `deskCard`, `deskSuggestions`, `ageLabel`, `DeskError` (`code`, optional `retryInS`).
