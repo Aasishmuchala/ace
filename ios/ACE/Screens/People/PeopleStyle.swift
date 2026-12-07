@@ -2,11 +2,6 @@ import SwiftUI
 
 /// People's layout values from design/People.dc.html that the shared tokens do not carry.
 enum PeopleLayout {
-    /// The design adds each card's 1 pt border outside its padding (CSS content-box); the shared
-    /// `CardContainer` draws it inside. Added to every card padding here so content starts where the design's
-    /// does. The design pass can set this to 0 in one place if `CardContainer` changes.
-    static let cardBorderOutsidePadding: CGFloat = 1
-
     /// h1 margin-top below the header; counts line margin-top below the title.
     static let titleTop: CGFloat = 30
     static let countsTop: CGFloat = 8
@@ -18,20 +13,19 @@ enum PeopleLayout {
 
     /// Expanded card: padding 16, 10 between its parts, 12 in the header row, 2 between name and summary,
     /// 4 more above "You owe".
-    static let cardPadding = EdgeInsets.all(16 + cardBorderOutsidePadding)
+    static let cardPadding = EdgeInsets.all(16)
     static let cardInnerGap: CGFloat = 10
     static let headerGap: CGFloat = 12
     static let nameGap: CGFloat = 2
     static let youOweExtraTop: CGFloat = 4
     /// Avatars are 44 and 40 inside a 1 pt ring that CSS adds outside (content-box): 46 and 42 overall.
-    static let avatarLarge: CGFloat = 44 + 2 * cardBorderOutsidePadding
-    static let avatarSmall: CGFloat = 40 + 2 * cardBorderOutsidePadding
+    static let avatarLarge: CGFloat = 46
+    static let avatarSmall: CGFloat = 42
     /// The send square's glyph: 18 pt, stroke 2.
     static let sendGlyph: CGFloat = 18
 
     /// Compact row: padding 10 16, 12 between parts, 18 between the two counts, 2 under each count.
-    static let rowPadding = EdgeInsets(top: 10 + cardBorderOutsidePadding, leading: 16 + cardBorderOutsidePadding,
-                                       bottom: 10 + cardBorderOutsidePadding, trailing: 16 + cardBorderOutsidePadding)
+    static let rowPadding = EdgeInsets.vh(10, 16)
     static let rowInnerGap: CGFloat = 12
     static let countsGap: CGFloat = 18
     static let countCaptionGap: CGFloat = 2

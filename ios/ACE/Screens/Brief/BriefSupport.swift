@@ -2,12 +2,6 @@ import ACEKit
 import Foundation
 import SwiftUI
 
-enum BriefCard {
-    /// The design's cards are content-box: the 1 px border sits outside the padding, so content starts 17 in
-    /// (16 padding + 1 border). `CardContainer` draws its border inside its padding, so Brief adds this.
-    static let border: CGFloat = 1
-}
-
 extension View {
     /// Fades the scrolling region's top and bottom edges, so cards slide under the summary and the composer
     /// instead of being cut by a hard line.

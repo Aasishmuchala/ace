@@ -1,10 +1,10 @@
 import SwiftUI
 
 /// Thread's composer, in three states:
-/// - resting: the Brief bar's look (56 high, radius 12, #1A1918, 1 pt #3D3D3A border, the 40 pt accent mic circle,
+/// - resting: the Brief bar's look (56 high inside the border, 58 overall, radius 12, #1A1918, 1 pt #3D3D3A border, the 40 pt accent mic circle,
 ///   "Tell ACE anything" in #B0AEA5), but the placeholder is a real text field;
 /// - typing: the same bar with a #73726C border, the text field growing to four lines and the ivory send circle;
-/// - listening (design/Thread.dc.html): 60 high, padding 0 16 0 8, gap 14, border rgba(217,119,87,0.55) with a
+/// - listening (design/Thread.dc.html): 60 high inside the border (62 overall), padding 0 16 0 8, gap 14, border rgba(217,119,87,0.55) with a
 ///   36 pt glow, the 44 pt accent stop circle with its 6 pt ring and glow, the 18-bar level meter, "Listening".
 ///
 /// The mic listens through `voice` when it is available; otherwise it opens the keyboard.
@@ -42,9 +42,11 @@ struct ThreadComposer: View {
         return HStack(alignment: .bottom, spacing: 12) {
             Button(action: startListening) {
                 MicCircle()
+                    .frame(height: ACEMetrics.composerHeight)
+                    // The circle is 40 wide; the tap target reaches 44 into the bar's side padding.
+                    .contentShape(Rectangle().inset(by: -(ACEMetrics.tapTarget - ACEMetrics.composerMic) / 2))
             }
             .buttonStyle(.plain)
-            .frame(height: ACEMetrics.composerHeight - 2)
             .accessibilityIdentifier("thread.mic")
             .accessibilityLabel("Speak")
             .accessibilityHint(voice.isAvailable ? "Starts listening" : "Opens the keyboard")
@@ -59,8 +61,8 @@ struct ThreadComposer: View {
                 .focused($focused)
                 .submitLabel(.send)
                 .onSubmit(send)
-                .padding(.vertical, 17)
-                .frame(minHeight: ACEMetrics.composerHeight - 2)
+                .padding(.vertical, 18)
+                .frame(minHeight: ACEMetrics.composerHeight)
                 .accessibilityIdentifier("composer")
                 .accessibilityLabel("Tell ACE anything")
 
@@ -72,8 +74,8 @@ struct ThreadComposer: View {
                             .foregroundStyle(ACEColor.ground)
                     }
                     .frame(width: ACEMetrics.composerMic, height: ACEMetrics.composerMic)
-                    .frame(height: ACEMetrics.composerHeight - 2)
-                    .contentShape(Rectangle())
+                    .frame(height: ACEMetrics.composerHeight)
+                    .contentShape(Rectangle().inset(by: -(ACEMetrics.tapTarget - ACEMetrics.composerMic) / 2))
                 }
                 .buttonStyle(.plain)
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -84,8 +86,9 @@ struct ThreadComposer: View {
         .padding(.leading, 8)
         .padding(.trailing, canSend ? 8 : 16)
         .frame(maxWidth: .infinity, minHeight: ACEMetrics.composerHeight)
+        .padding(ACEMetrics.composerBorder)
         .background { shape.fill(ACEColor.card) }
-        .overlay { shape.strokeBorder(typing ? ACEColor.outline : ACEColor.busy, lineWidth: 1) }
+        .overlay { shape.strokeBorder(typing ? ACEColor.outline : ACEColor.busy, lineWidth: ACEMetrics.composerBorder) }
         .contentShape(shape)
         .onTapGesture { focused = true }
     }
@@ -127,12 +130,13 @@ struct ThreadComposer: View {
         .padding(.leading, 8)
         .padding(.trailing, 16)
         .frame(maxWidth: .infinity)
-        .frame(height: 60)
+        .frame(height: ACEMetrics.composerListeningHeight)
+        .padding(ACEMetrics.composerBorder)
         .background {
             shape.fill(ACEColor.card)
                 .shadow(color: ACEColor.accentGlow(0.16), radius: 18)
         }
-        .overlay { shape.strokeBorder(ACEColor.accentGlow(0.55), lineWidth: 1) }
+        .overlay { shape.strokeBorder(ACEColor.accentGlow(0.55), lineWidth: ACEMetrics.composerBorder) }
     }
 
     // MARK: Actions

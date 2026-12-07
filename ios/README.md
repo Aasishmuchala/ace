@@ -50,10 +50,17 @@ xcodebuild test -project ACE.xcodeproj -scheme ACE -destination "platform=iOS Si
 # Package tests (copy the fixtures first)
 cd ~/Desktop/ace && scripts/sync-fixtures.sh && swift test --package-path ios/ACEKit
 
-# Screenshot: builds, installs, launches on fixtures, writes ios/screenshots/<screen>.png
+# Screenshot: builds, installs, launches on fixtures, waits for the drawn screen, writes ios/screenshots/<screen>.png
 scripts/shots.sh today                 # brief | thread | today | people | specimen
 scripts/shots.sh brief empty           # another fixture: ios/screenshots/brief.empty.png
 ACE_SKIP_BUILD=1 scripts/shots.sh people   # reuse the last build
+ACE_LIVE_URL=http://localhost:4127 scripts/shots.sh brief   # against scripts/dev.sh: ios/screenshots/brief.live.png
+
+# Demo: local server (if not running), build, simulator window, ACE on the sample day against the server
+scripts/demo.sh                        # ACE_PORT (default 4127), ACE_SIM, ACE_NOW (default the sample day's 08:00)
+
+# The live-local UI test (skipped when no server answers)
+TEST_RUNNER_ACE_LIVE_URL=http://localhost:4127 xcodebuild test ... -only-testing:ACEUITests/LiveLocalTests
 ```
 
 `ACEKit/Tests/ACEKitTests/Fixtures/*.json` are generated copies (`scripts/sync-fixtures.sh`), ignored by git.
@@ -81,8 +88,9 @@ struct TodayScreen: View {
 }
 ```
 
-`ScreenScaffold` draws the screen's radial glow, the padding (26 top below the status bar, 22 sides, bottom
-max(18, home indicator)), `ACEHeader` and `BottomNav` (10 below your content). The Brief composer is your
+`ScreenScaffold` draws the screen's radial glow, the padding (26 top below the status bar, 22 sides, 18 from the
+screen's bottom edge as in the design frame, the nav reaching into the home-indicator inset), `ACEHeader` and
+`BottomNav` (10 below your content). The Brief composer is your
 content's last element. Thread passes `.thread` and `header.timeLabel`.
 
 ### AppModel (`@Environment(AppModel.self)`, `@MainActor @Observable`)
@@ -132,10 +140,12 @@ views `…View` (e.g. `DayCardView`) to avoid clashing with model names.
   `ACEFont.manrope(size, weight:)`, `ACEFont.inter(size, weight:)`. Weights go through the variable `wght` axis and
   `opsz` follows the size, so 350 is a real 350 (`scripts/shots.sh specimen` shows the proof).
 - Metrics `ACEMetrics`: `cardRadius` 12, `buttonRadius` 8, `tapTarget` 44, `cardPadding` 16, screen padding.
-- `ActionButton(button:width:disabled:onFinish:)` with `width: .fill | .fixed(52) | .hug`; `ActionButtonRow`;
-  an empty label with the send icon draws the 44 × 44 ivory square (People). `ACEButtonStyle(kind:)` for local
-  buttons (Keep, Cancel).
-- `CardContainer(padding:fill:border:shadow:)`, `CardDivider`, `SmallLabel`, `LabelWithDetail` ("Decide · 3 days"),
+- `ActionButton(button:width:iconSize:iconOnlyLabel:disabled:onFinish:)` with `width: .fill | .fixed(52) | .hug`;
+  `ActionButtonRow`; an empty label with the send icon draws the 44 × 44 ivory square (People, `iconSize: 18`).
+  `ACEButtonStyle(kind:height:sidePadding:)` for local buttons: it pads the label 0 14 (an outline button's border
+  comes on top), so `Button("Keep")` hugs its word; pass `sidePadding: 0` for a label that fills or a fixed width.
+- `CardContainer(padding:fill:border:shadow:)` (pass the design's padding: the 1 pt border is added outside it, as
+  the design's content-box cards do), `CardDivider`, `SmallLabel`, `LabelWithDetail` ("Decide · 3 days"),
   `SplitLine` (accent part then the rest), `AccentTextView` (`==word==`), `ComposerBar { model.openThread() }`,
   `MicCircle`, `SendGlyph` / `MicGlyph` / `TickGlyph` (`.glyph(size:lineWidth:)`), `GlowBackground`.
 

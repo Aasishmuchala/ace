@@ -7,7 +7,7 @@ struct BriefDayCardView: View {
     let day: DayCard
 
     var body: some View {
-        CardContainer(padding: .all(ACEMetrics.cardPadding + BriefCard.border)) {
+        CardContainer(padding: .all(ACEMetrics.cardPadding)) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     SmallLabel("Your day")

@@ -1,5 +1,6 @@
 import ACEKit
 import SwiftUI
+import UIKit
 
 // The thread's message renderer (design/Thread.dc.html): his words as bubbles on the right, ACE's replies on the
 // left under the small "ACE" mark, with their blocks in order.
@@ -51,7 +52,8 @@ struct MessageView: View {
 }
 
 /// His message: right, text at most 78% wide (plus padding and border), #30302E with a 1 pt #3D3D3A border, corners 12/12/2/12,
-/// padding 10 14, Inter 15 line-height 1.4. A failed one shows "Not sent. Tap to retry." under it.
+/// padding 10 14 inside the border (CSS content-box), Inter 15 line-height 1.4 (21 pt line boxes).
+/// A failed one shows "Not sent. Tap to retry." under it.
 struct UserBubble: View {
     let text: String
     var failed = false
@@ -63,12 +65,10 @@ struct UserBubble: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             FractionRow(fraction: 0.78, trailing: true, extra: 2 * 14 + 2) {
-                Text(verbatim: text)
-                    .textStyle(ACEType.message)
-                    .foregroundStyle(ACEColor.ivory)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 10)
+                BubbleText(text: text)
+                    .padding(.vertical, 10 + ACEType.message.halfLeading)
                     .padding(.horizontal, 14)
+                    .padding(1)
                     .background { Self.shape.fill(ACEColor.line) }
                     .overlay { Self.shape.strokeBorder(ACEColor.busy, lineWidth: 1) }
                     .opacity(failed ? 0.6 : 1)
@@ -89,6 +89,69 @@ struct UserBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// His words, laid out by UIKit so the line-break strategy can be turned off. SwiftUI's `Text` avoids a one-word
+/// last line and would wrap "Arun sends the render farm quote by Thursday." before "by"; the design's browser
+/// layout (and this label) fills each line first. Inter 15, ivory, line-height 1.4; hugs its longest line.
+struct BubbleText: UIViewRepresentable {
+    let text: String
+    var style: TextStyle = ACEType.message
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = Label()
+        label.numberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        label.lineBreakStrategy = []
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.attributedText = attributed
+    }
+
+    /// Draws every line even when SwiftUI's frame is the exact (unrounded) text height, which is a fraction under
+    /// what `UILabel` rounds up to; a plain label would drop the last line there.
+    private final class Label: UILabel {
+        override func drawText(in rect: CGRect) {
+            let needed = textRect(forBounds: CGRect(x: rect.minX, y: rect.minY, width: rect.width,
+                                                    height: .greatestFiniteMagnitude),
+                                  limitedToNumberOfLines: 0)
+            super.drawText(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width,
+                                      height: max(rect.height, needed.height)))
+        }
+    }
+
+    private var attributed: NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = style.lineSpacing
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineBreakStrategy = []
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: ACEFont.ctFont(style.family, size: style.size, weight: style.weight) as UIFont,
+            .foregroundColor: UIColor(ACEColor.ivory),
+            .paragraphStyle: paragraph,
+        ]
+        // An explicit kern of 0 would switch off the font's pair kerning ("y." would gap); set it only when tracked.
+        if style.tracking != 0 { attributes[.kern] = style.tracking }
+        return NSAttributedString(string: text, attributes: attributes)
+    }
+
+    /// CSS shrink-to-fit: one line hugs its words; text that wraps takes the whole offered width, as the design's
+    /// bubbles do (a wrapped bubble is exactly `max-width` wide). Heights are not rounded up, so a two-line bubble
+    /// is the design's 64, not 65.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? .greatestFiniteMagnitude
+        let options: NSStringDrawingOptions = [.usesLineFragmentOrigin]
+        let text = attributed
+        let wrapped = text.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                        options: options, context: nil)
+        let oneLine = text.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                                        options: options, context: nil)
+        let fitted = oneLine.width > width ? width : min(oneLine.width.rounded(.up), width)
+        return CGSize(width: fitted, height: wrapped.height)
     }
 }
 
@@ -123,20 +186,33 @@ struct AwaitingMark: View {
 struct AssistantMessageView: View {
     let message: Message
 
+    /// The design's gap between the mark and the blocks, and between blocks.
+    static let blockGap: CGFloat = 6
+    /// Between two consecutive source lines.
+    static let sourceLineGap: CGFloat = 2
+
     private var hasButtons: Bool {
         message.blocks.contains { if case .buttons = $0 { true } else { false } }
     }
 
     var body: some View {
         FractionRow(fraction: hasButtons ? 0.92 : 0.88, trailing: false) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Self.blockGap) {
                 AssistantMark()
                 ForEach(Array(message.blocks.enumerated()), id: \.offset) { index, block in
                     BlockView(block: block, key: "\(message.id)#\(index)")
+                        // A second source line right after another (items, then desk) joins it as one two-line
+                        // footnote: 2 apart instead of the 6 between blocks.
+                        .padding(.top, index > 0 && block.isSource && message.blocks[index - 1].isSource
+                                 ? Self.sourceLineGap - Self.blockGap : 0)
                 }
             }
         }
     }
+}
+
+private extension Block {
+    var isSource: Bool { if case .source = self { true } else { false } }
 }
 
 /// One block of an assistant message.
@@ -148,13 +224,16 @@ struct BlockView: View {
     var body: some View {
         switch block {
         case .text(let text):
+            // Inter 15, line-height 1.4: 21 pt line boxes, as the design's divs.
             AccentTextView(text: text)
+                .cssLineBox(ACEType.message)
         case .headline(let text):
             // Newsreader 26, 400, line-height 1.14, ivory; "\n" splits the two lines.
             Text(verbatim: text)
                 .textStyle(ACEType.headline)
                 .foregroundStyle(ACEColor.ivory)
                 .fixedSize(horizontal: false, vertical: true)
+                .cssLineBox(ACEType.headline)
                 .accessibilityAddTraits(.isHeader)
         case .rows(let rows):
             BlockRowsView(rows: rows)
@@ -233,10 +312,9 @@ struct BlockButtonsView: View {
                         if button.icon == .send { SendGlyph().glyph(size: 16) }
                         if !button.label.isEmpty { Text(verbatim: button.label) }
                     }
-                    .padding(.horizontal, button.label.isEmpty ? 0 : 14)
-                    .frame(minWidth: ACEMetrics.tapTarget)
                 }
-                .buttonStyle(ACEButtonStyle(kind: .init(button.style)))
+                .buttonStyle(ACEButtonStyle(kind: .init(button.style),
+                                            sidePadding: button.label.isEmpty ? 0 : ACEButtonStyle.labelSidePadding))
                 .disabled(used.keys.contains(key) || model.busyButtonIDs.contains(button.id))
                 .accessibilityIdentifier("button.\(button.id)")
                 .accessibilityLabel(button.label.isEmpty ? "Send" : button.label)

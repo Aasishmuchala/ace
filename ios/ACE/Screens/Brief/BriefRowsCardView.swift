@@ -8,7 +8,7 @@ struct BriefRowsCardView: View {
     let rows: [BriefRow]
 
     var body: some View {
-        CardContainer(padding: .all(BriefCard.border)) {
+        CardContainer(padding: .all(0)) {
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 {
@@ -52,7 +52,7 @@ struct BriefChoicesCardView: View {
     let choices: [ChoiceRow]
 
     var body: some View {
-        CardContainer(padding: .all(BriefCard.border)) {
+        CardContainer(padding: .all(0)) {
             VStack(spacing: 0) {
                 ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
                     if index > 0 {
@@ -83,7 +83,7 @@ struct BriefCloseCardView: View {
     let close: CloseCard
 
     var body: some View {
-        CardContainer(padding: .all(BriefCard.border)) {
+        CardContainer(padding: .all(0)) {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 12) {
                     SmallLabel(close.label)
@@ -123,7 +123,7 @@ struct BriefCloseCardView: View {
 /// (transparent, #262624 border, no shadow) with one dim line, so the screen keeps its shape.
 struct BriefEmptyRowsView: View {
     var body: some View {
-        CardContainer(padding: .vh(14 + BriefCard.border, ACEMetrics.cardPadding + BriefCard.border), fill: .clear, border: ACEColor.doneLine,
+        CardContainer(padding: .vh(14, ACEMetrics.cardPadding), fill: .clear, border: ACEColor.doneLine,
                       shadow: false) {
             Text(verbatim: "Nothing to decide or chase.")
                 .textStyle(ACEType.rowTitle)
