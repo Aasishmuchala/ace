@@ -1,4 +1,5 @@
 import type { Block, Decision, Kind, MessageOrigin, Source, Status } from '../contract';
+import type { DeskDigest } from '../contract/desk';
 
 /** Rows as the store keeps them (the tables of 4.2). Times are ISO 8601 UTC, days `YYYY-MM-DD`. */
 
@@ -91,6 +92,35 @@ export interface ConnectorToken {
   revoked_at: string | null;
 }
 
+/** A desk connection as the store hands it out (4.2, 4.12). Never carries the sealed key. */
+export interface DeskConnection {
+  address: string;
+  key_prefix: string;
+  desk_name: string | null;
+  status: 'ok' | 'key_off';
+  connected_at: string;
+  last_ok_at: string | null;
+  retry_at: string | null;
+  refresh_tried_at: string | null;
+  digest: DeskDigest | null;
+  digest_at: string | null;
+}
+
+/** A new connection: the row plus the sealed key (`v1.{iv}.{ciphertext}.{tag}`). */
+export interface NewDeskConnection extends DeskConnection {
+  key_cipher: string;
+}
+
+/** What a desk call may change on the row. The address, the key and its prefix change only by a new connect. */
+export type DeskPatch = Partial<Pick<DeskConnection, 'desk_name' | 'status' | 'last_ok_at' | 'retry_at' | 'refresh_tried_at' | 'digest' | 'digest_at'>>;
+
+export interface DeskHandled {
+  ref: string;
+  outcome: 'added' | 'skipped';
+  item_id: string | null;
+  created_at: string;
+}
+
 /** Thrown by a store when a write would break an item constraint of 4.2 or a unique key. */
 export class ConstraintError extends Error {
   constructor(message: string) {
@@ -140,4 +170,17 @@ export interface Store {
   listConnectorTokens(userId: string): Promise<ConnectorToken[]>;
   revokeConnectorToken(userId: string, id: string, at: string): Promise<boolean>;
   touchConnectorToken(userId: string, id: string, at: string): Promise<void>;
+
+  // desk (4.12). Only getDeskSecret reads the sealed key, and only the desk service calls it, right before a desk call.
+  getDesk(userId: string): Promise<DeskConnection | null>;
+  getDeskSecret(userId: string): Promise<string | null>;
+  /** Replaces any earlier connection of the user. */
+  putDesk(userId: string, row: NewDeskConnection): Promise<DeskConnection>;
+  /** Null when the user has no connection. */
+  patchDesk(userId: string, patch: DeskPatch): Promise<DeskConnection | null>;
+  /** Deletes the connection row (key and digest). True when there was one. */
+  deleteDesk(userId: string): Promise<boolean>;
+  listHandled(userId: string): Promise<DeskHandled[]>;
+  /** False when the ref is already handled (the first outcome stays). */
+  putHandled(userId: string, row: DeskHandled): Promise<boolean>;
 }

@@ -1,0 +1,168 @@
+{
+  "id": "p1",
+  "code": "STH-26-015",
+  "name": "The Banyan Residences",
+  "client_id": "c1",
+  "client_name": "Banyan Developers",
+  "type": "Residential",
+  "stage": "production",
+  "launch_on": "2027-01-20",
+  "start_on": "2026-11-02",
+  "delivery_on": "2026-12-30",
+  "delivered_on": null,
+  "manager_id": "u2",
+  "manager_name": "Meera Nair",
+  "created_at": "2026-10-28T09:12:00.000Z",
+  "tasks_done": 6,
+  "tasks_total": 14,
+  "deliverables_approved": 1,
+  "deliverables_total": 3,
+  "next_milestone": {
+    "id": "m1",
+    "name": "Still renders",
+    "due_on": "2026-12-18",
+    "words": "In 11 days"
+  },
+  "late": false,
+  "late_days": 0,
+  "forecast": "On time",
+  "waiting": "Studio: 8 tasks open",
+  "site_address": "Whitefield, Bengaluru",
+  "rera": null,
+  "onboarding_started_on": "2026-10-28",
+  "onboarding_done_on": "2026-11-01",
+  "plan_confirmed_on": "2026-11-02",
+  "onboarded_by": "u2",
+  "onboarded_by_name": "Meera Nair",
+  "client": {
+    "id": "c1",
+    "name": "Banyan Developers",
+    "legal_name": "Banyan Developers Pvt Ltd",
+    "gstin": "29ABCDE1234F1Z5",
+    "pan": "ABCDE1234F",
+    "billing_address": "Bengaluru",
+    "how_found": "Referral",
+    "created_at": "2026-10-28T09:00:00.000Z",
+    "contacts": [
+      {
+        "id": "k1",
+        "name": "Priya Menon",
+        "role": "Marketing head",
+        "phone": "+91 98450 00000",
+        "email": "priya@banyan.example",
+        "access": "approver",
+        "user_id": "u9",
+        "invited_on": "2026-11-01"
+      }
+    ]
+  },
+  "contract": {
+    "number": "SS/26/015",
+    "value": 720000,
+    "status": "signed",
+    "signed_on": "2026-11-01"
+  },
+  "terms": {
+    "rounds": 2,
+    "reply_days": 3
+  },
+  "invoices": [
+    {
+      "id": "i1",
+      "milestone": "Advance",
+      "amount": 360000,
+      "raised_on": "2026-11-01",
+      "paid_on": "2026-11-05"
+    }
+  ],
+  "documents": [],
+  "requirements": [],
+  "deliverables": [
+    {
+      "id": "d1",
+      "project_id": "p1",
+      "project_code": "STH-26-015",
+      "kind": "Still renders",
+      "spec": "12 views at 4K",
+      "first_draft_on": "2026-12-18",
+      "final_on": "2026-12-28",
+      "rounds": 2,
+      "round": 1,
+      "status": "with_client",
+      "shared_on": "2026-12-04",
+      "reply_due_on": "2026-12-09",
+      "client_replied_on": null,
+      "approved_on": null,
+      "approved_by": null,
+      "link": null,
+      "sort": 0
+    }
+  ],
+  "team": [],
+  "milestones": [
+    {
+      "id": "m1",
+      "project_id": "p1",
+      "project_code": "STH-26-015",
+      "project_name": "The Banyan Residences",
+      "name": "Still renders",
+      "due_on": "2026-12-18",
+      "done_on": null,
+      "deliverable_id": "d1",
+      "deliverable_kind": "Still renders",
+      "client_hidden": false,
+      "sort": 2,
+      "done": false,
+      "state": "ahead",
+      "words": "In 11 days",
+      "tasks_done": 2,
+      "tasks_total": 5
+    }
+  ],
+  "tasks": [
+    {
+      "id": "t1",
+      "project_id": "p1",
+      "project_code": "STH-26-015",
+      "deliverable_id": "d1",
+      "milestone_id": "m1",
+      "title": "Render the 12 views",
+      "assignee_id": "u5",
+      "assignee_name": "Kabir Sethi",
+      "start_on": "2026-12-01",
+      "due_on": "2026-12-12",
+      "days": 8,
+      "waits_for": null,
+      "status": "doing",
+      "note": "Eight of twelve done",
+      "asked": false,
+      "nudged_at": null,
+      "done_on": null,
+      "comment_id": null,
+      "sort": 3,
+      "created_by": "u2",
+      "created_at": "2026-11-20T10:00:00.000Z",
+      "notes": []
+    }
+  ],
+  "files": [
+    {
+      "id": "f1",
+      "project_code": "STH-26-015",
+      "deliverable_id": "d1",
+      "name": "view-01.png",
+      "label": "View 01 · Arrival court",
+      "version": 2,
+      "size": 18400000,
+      "kind": "image",
+      "width": 3840,
+      "height": 2160,
+      "duration": null,
+      "shared": true,
+      "uploaded_by": "u5",
+      "uploaded_by_name": "Kabir Sethi",
+      "uploaded_at": "2026-12-04T08:30:00.000Z"
+    }
+  ],
+  "comments": []
+}

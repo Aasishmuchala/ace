@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "id": "c1",
+      "name": "Banyan Developers",
+      "legal_name": "Banyan Developers Pvt Ltd",
+      "gstin": "29ABCDE1234F1Z5",
+      "pan": "ABCDE1234F",
+      "billing_address": "Bengaluru",
+      "how_found": "Referral",
+      "created_at": "2026-10-28T09:00:00.000Z",
+      "contacts": [
+        {
+          "id": "k1",
+          "name": "Priya Menon",
+          "role": "Marketing head",
+          "phone": "+91 98450 00000",
+          "email": "priya@banyan.example",
+          "access": "approver",
+          "user_id": "u9",
+          "invited_on": "2026-11-01"
+        }
+      ],
+      "project_codes": [
+        "STH-26-015"
+      ]
+    }
+  ]
+}

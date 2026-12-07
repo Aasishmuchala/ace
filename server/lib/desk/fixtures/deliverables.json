@@ -1,0 +1,23 @@
+{
+  "items": [
+    {
+      "id": "d1",
+      "project_id": "p1",
+      "project_code": "STH-26-015",
+      "kind": "Still renders",
+      "spec": "12 views at 4K",
+      "first_draft_on": "2026-12-18",
+      "final_on": "2026-12-28",
+      "rounds": 2,
+      "round": 1,
+      "status": "with_client",
+      "shared_on": "2026-12-04",
+      "reply_due_on": "2026-12-09",
+      "client_replied_on": null,
+      "approved_on": null,
+      "approved_by": null,
+      "link": null,
+      "sort": 0
+    }
+  ]
+}

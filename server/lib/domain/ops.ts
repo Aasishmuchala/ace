@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DayItem, DayName, ErrorCode, ItemShape, OpCall } from '../contract';
+import { DeskError } from '../desk/errors';
+import { acceptSuggestion, skipSuggestion } from '../desk/service';
 import type { ItemRow, Person, Store } from '../store/types';
 import { addDays, istDay, slipPatch } from './rollover';
 
@@ -305,9 +307,27 @@ export async function applyOp(store: Store, userId: string, call: OpCall, ctx: O
       return { desk_prompt_dismissed: true };
     }
 
-    case 'desk_accept':
+    case 'desk_accept': {
+      // The only way a desk fact becomes an item (4.12): an ordinary add_item, then the ref is recorded.
+      const addItem = async (args: Extract<OpCall, { op: 'add_item' }>['args']) =>
+        ((await applyOp(store, userId, { op: 'add_item', args }, ctx)).item as ItemShape).id;
+      const { item_id } = await desk(() => acceptSuggestion(store, userId, call.args.ref, ctx.now, addItem));
+      return item(await load(item_id));
+    }
+
     case 'desk_skip':
-      // The desk belongs to T31; until it is connected there is nothing to accept or skip.
-      throw new OpError('desk_not_connected', 'The desk is not connected.');
+      return desk(() => skipSuggestion(store, userId, call.args.ref, ctx.now));
+  }
+}
+
+/** Runs a desk step; a desk error becomes the op error with the same code and fixed sentence. */
+async function desk<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof DeskError) {
+      throw new OpError(e.code, e.message, e.retryInS !== undefined ? { retry_in_s: e.retryInS } : {});
+    }
+    throw e;
   }
 }

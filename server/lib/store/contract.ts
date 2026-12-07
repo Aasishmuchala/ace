@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { ConstraintError, type ItemRow, type Store } from './types';
+import { ConstraintError, type DeskConnection, type ItemRow, type NewDeskConnection, type Store } from './types';
 
 /*
  * The store contract: one function that exercises every `Store` method and reports each check.
@@ -12,8 +12,10 @@ import { ConstraintError, type ItemRow, type Store } from './types';
  *   - its test people (names `contract <tag>`),
  *   - its test messages (4 chat messages and 2 system messages, on far-future days for the daily ones),
  *   - its test connector tokens, revoked,
+ *   - its test desk_handled rows (refs `contract:<tag>:...`),
  *   - a settings row (read as defaults) if the user had none.
- * Calendar rows and devices it made are removed; settings values are restored.
+ * Calendar rows and devices it made are removed; settings values are restored; the user's desk connection
+ * is put back as it was (or removed when there was none).
  */
 
 export interface ContractCheck {
@@ -322,8 +324,96 @@ export async function runStoreContract(store: Store, userId: string): Promise<Co
     expect((await store.claimSlot(otherUser, (it as ItemRow).id, slotDay)) === null, 'claimSlot');
   });
 
+  // ---- desk (4.2, 4.12). The user's own connection, if any, is put back afterwards. ----
+  const originalDesk = await store.getDesk(userId).catch(() => null);
+  const originalSealed = originalDesk ? await store.getDeskSecret(userId).catch(() => null) : null;
+  const b64 = (n: number) => randomBytes(n).toString('base64url');
+  const sealedA = `v1.${b64(12)}.${b64(45)}.${b64(16)}`;
+  const sealedB = `v1.${b64(12)}.${b64(45)}.${b64(16)}`;
+  const deskRow = (sealed: string, prefix: string): NewDeskConnection => ({
+    address: 'https://sthyra-desk.vercel.app/api/v1',
+    key_cipher: sealed,
+    key_prefix: prefix,
+    desk_name: `contract ${tag}`,
+    status: 'ok',
+    connected_at: iso(base),
+    last_ok_at: iso(base),
+    retry_at: null,
+    refresh_tried_at: null,
+    digest: null,
+    digest_at: null,
+  });
+  const digest = {
+    counts: { projects: 1, on_time: 0, late: 1, waiting_on_client: 0, changes_open: 2, invoices_to_chase: 0 },
+    projects: [{ code: 'C-1', name: `contract ${tag}`, client_name: 'Client', late: true, late_days: 2, delivery: '1 Jan 2099' }],
+    deadlines: { late: [{ project_code: 'C-1', project_name: `contract ${tag}`, name: 'Step', due_on: '2099-01-01', words: '2 days late' }], week: [] },
+    replies_due: [{ deliverable_id: 'd-1', project_code: 'C-1', kind: 'Stills', reply_due_on: '2099-01-02' }],
+  };
+
+  await check('desk: put then get returns the row, never the sealed key', async () => {
+    const put = await store.putDesk(userId, deskRow(sealedA, 'desk_contr'));
+    const got = await store.getDesk(userId);
+    expect(got !== null, 'no row after put');
+    const g = got as DeskConnection;
+    expect(g.address === 'https://sthyra-desk.vercel.app/api/v1' && g.key_prefix === 'desk_contr' && g.status === 'ok', 'fields');
+    expect(g.desk_name === `contract ${tag}` && g.connected_at === iso(base) && g.digest === null && g.retry_at === null, 'other fields');
+    expect(!('key_cipher' in g) && !('key_cipher' in put), 'key_cipher in a read');
+    expect(!JSON.stringify(g).includes(sealedA) && !JSON.stringify(put).includes(sealedA), 'the sealed key in a read');
+  });
+
+  await check('desk: getDeskSecret returns the sealed key, and only to its user', async () => {
+    expect((await store.getDeskSecret(userId)) === sealedA, 'sealed key');
+    expect((await store.getDeskSecret(otherUser)) === null, 'another user read it');
+    expect((await store.getDesk(otherUser)) === null, 'another user sees the row');
+  });
+
+  await check('desk: patchDesk changes only what it is given; the digest round-trips', async () => {
+    const p = await store.patchDesk(userId, { status: 'key_off', retry_at: iso(base + 60_000), digest, digest_at: iso(base + 1000) });
+    expect(p !== null && p.status === 'key_off' && p.retry_at === iso(base + 60_000), 'patch result');
+    const g = (await store.getDesk(userId)) as DeskConnection;
+    expect(JSON.stringify(g.digest) === JSON.stringify(digest) && g.digest_at === iso(base + 1000), 'digest round trip');
+    expect(g.key_prefix === 'desk_contr' && g.last_ok_at === iso(base), 'an unpatched field changed');
+    expect((await store.getDeskSecret(userId)) === sealedA, 'the sealed key changed');
+    expect((await store.patchDesk(otherUser, { status: 'ok' })) === null, 'patch for a user without a row');
+  });
+
+  await check('desk: a second putDesk replaces the first connection', async () => {
+    await store.putDesk(userId, deskRow(sealedB, 'desk_other'));
+    const g = (await store.getDesk(userId)) as DeskConnection;
+    expect(g.key_prefix === 'desk_other' && g.status === 'ok' && g.digest === null, 'replaced row');
+    expect((await store.getDeskSecret(userId)) === sealedB, 'replaced sealed key');
+  });
+
+  await check('desk: deleteDesk removes the row; a second delete is false', async () => {
+    expect((await store.deleteDesk(userId)) === true, 'first delete');
+    expect((await store.getDesk(userId)) === null && (await store.getDeskSecret(userId)) === null, 'row still there');
+    expect((await store.deleteDesk(userId)) === false, 'second delete');
+  });
+
+  await check('desk handled: putHandled is true once and false after; another user sees none', async () => {
+    const ref = `contract:${tag}:reply:d-1:2099-01-02`;
+    expect((await store.putHandled(userId, { ref, outcome: 'skipped', item_id: null, created_at: created })) === true, 'first put');
+    expect((await store.putHandled(userId, { ref, outcome: 'added', item_id: null, created_at: created })) === false, 'second put');
+    const mine = (await store.listHandled(userId)).filter((h) => h.ref === ref);
+    expect(mine.length === 1 && mine[0]?.outcome === 'skipped', 'the first outcome stays');
+    expect((await store.listHandled(otherUser)).length === 0, 'another user sees it');
+  });
+
+  await check('settings: desk_prompt_dismissed persists', async () => {
+    const before = (await store.getSettings(userId)).desk_prompt_dismissed;
+    expect((await store.patchSettings(userId, { desk_prompt_dismissed: !before })).desk_prompt_dismissed === !before, 'patch');
+    expect((await store.getSettings(userId)).desk_prompt_dismissed === !before, 'read');
+    expect((await store.patchSettings(userId, { desk_prompt_dismissed: before })).desk_prompt_dismissed === before, 'restore');
+  });
+
   // Cleanup: whatever the checks above did, put back what the interface lets us.
   const cleanup: string[] = [];
+  try {
+    if (originalDesk && originalSealed) await store.putDesk(userId, { ...originalDesk, key_cipher: originalSealed });
+    else await store.deleteDesk(userId);
+  } catch {
+    cleanup.push('desk');
+  }
   for (const id of itemIds) {
     try {
       await store.patchItem(userId, id, { status: 'dropped', day: null, slot: null });

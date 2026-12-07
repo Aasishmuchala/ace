@@ -33,7 +33,33 @@
     },
     "choices": [],
     "close": null,
-    "rows": []
+    "rows": [],
+    "desk": {
+      "connected": false,
+      "status": "none",
+      "label": "Your desk",
+      "line_accent": "",
+      "line_rest": "Scan the desk's code once. Late work and deadlines show here.",
+      "stats": [],
+      "rows": [],
+      "more_label": null,
+      "suggestions": [],
+      "source": null,
+      "connect_label": "Connect",
+      "buttons": [
+        {
+          "id": "desk:dismiss",
+          "label": "Not now",
+          "style": "outline",
+          "icon": null,
+          "action": {
+            "type": "op",
+            "op": "dismiss_desk_prompt",
+            "args": {}
+          }
+        }
+      ]
+    }
   },
   "today_screen": {
     "title": "Three things.",

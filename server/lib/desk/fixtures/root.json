@@ -1,0 +1,13 @@
+{
+  "desk": "Sthyra Studios",
+  "version": 1,
+  "time": "2026-12-07T06:30:00.000Z",
+  "today": "2026-12-07",
+  "endpoints": [
+    {
+      "route": "/api/v1/projects",
+      "says": "Every project with its small counts.",
+      "filters": []
+    }
+  ]
+}

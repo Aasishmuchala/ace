@@ -9,15 +9,15 @@ The database for ACE: hosted Supabase project `ace` (ref `hfdyiilutcwjcyrugsnq`,
 | `migrations/0001_tables.sql` | Creates the seven tables in `public` (`settings`, `people`, `items`, `messages`, `calendar_blocks`, `devices`, `connector_tokens`) with their checks, the unique slot index `items_user_day_slot_key`, the unique daily-message index `messages_user_origin_day_key`, an index on every foreign key the server filters on, and the `updated_at` trigger on `items`. Row-level security is switched on for every table as it is created. |
 | `migrations/0002_rls.sql` | Takes every privilege away from `anon` and `authenticated`, grants `authenticated` select/insert/update/delete on the five user tables only, grants `service_role` (the server) the same on all seven, and creates the five own-rows policies. `devices` and `connector_tokens` have no policy (server only). |
 | `migrations/0003_user_bootstrap.sql` | A `security definer` trigger on `auth.users` insert that creates the user's `settings` row (never blocks a sign-up), and an insert that adds the row for users who already exist. Safe to run again. |
-| `migrations/0004_desk.sql` | Not yet; added by T31. |
+| `migrations/0004_desk.sql` | The Sthyra Desk connection (Stage 6, CONTRACT 4.12). Adds `settings.desk_prompt_dismissed` (boolean, default false) and two server-only tables, `desk_connections` (one row per user: the address, the sealed key `key_cipher`, `key_prefix`, status, times and the digest) and `desk_handled` (suggestions added or skipped, primary key `(user_id, ref)`). Row-level security on, no policy, everything revoked from `anon` and `authenticated`, select/insert/update/delete granted to `service_role` only. Nine tables after it, still five policies. |
 
 ## How they are applied
 
-In this project the files are applied by the orchestrator's Supabase connection, one at a time, in file order (`0001`, `0002`, `0003`), each as one migration with the apply-migration tool. Nothing on this Mac connects to the database, and the secret key is never written down. After applying, run the security advisor (type `security`) on the project through the same connection; it must show no error-level finding for schema `public`. Info-level "RLS enabled, no policy" on `devices` and `connector_tokens` is expected: that is the design.
+In this project the files are applied by the orchestrator's Supabase connection, one at a time, in file order (`0001`, `0002`, `0003`, `0004`), each as one migration with the apply-migration tool. Nothing on this Mac connects to the database, and the secret key is never written down. After applying, run the security advisor (type `security`) on the project through the same connection; it must show no error-level finding for schema `public`. Info-level "RLS enabled, no policy" on `devices`, `connector_tokens`, `desk_connections` and `desk_handled` is expected: that is the design.
 
 ## Checks (copy-paste SQL)
 
-1. The seven tables. Expect 7 rows: `calendar_blocks`, `connector_tokens`, `devices`, `items`, `messages`, `people`, `settings`.
+1. The nine tables (seven before `0004`). Expect 9 rows: `calendar_blocks`, `connector_tokens`, `desk_connections`, `desk_handled`, `devices`, `items`, `messages`, `people`, `settings`.
 
 ```sql
 select table_name
@@ -66,7 +66,7 @@ end
 $$;
 ```
 
-5. Grants. Expect 20 rows, all for `authenticated`: `DELETE`, `INSERT`, `SELECT`, `UPDATE` on `calendar_blocks`, `items`, `messages`, `people`, `settings`. No row for `anon`, none for `devices` or `connector_tokens`.
+5. Grants. Expect 20 rows, all for `authenticated`: `DELETE`, `INSERT`, `SELECT`, `UPDATE` on `calendar_blocks`, `items`, `messages`, `people`, `settings`. No row for `anon`, none for `devices`, `connector_tokens`, `desk_connections` or `desk_handled`.
 
 ```sql
 select r.rolname, c.relname, p.priv

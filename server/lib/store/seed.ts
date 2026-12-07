@@ -73,7 +73,8 @@ export async function seedEmpty(store: Store & { reset?: () => void }, userId: s
 /** Loads the design seed of 4.7 (the store is reset first). */
 export async function seedDesign(store: Store & { reset?: () => void }, userId: string = DEMO_USER_ID): Promise<void> {
   store.reset?.();
-  await store.patchSettings(userId, { display_name: 'Aasish' });
+  // the design screens have no desk card (4.12): the connect prompt reads as dismissed
+  await store.patchSettings(userId, { display_name: 'Aasish', desk_prompt_dismissed: true });
   for (const p of PEOPLE) await store.createPerson(userId, { ...p, created_at: at('2026-12-01') });
   for (const s of ITEMS) await store.insertItem(userId, toRow(s));
   await store.replaceCalendarDay(

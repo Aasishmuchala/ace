@@ -3,10 +3,14 @@ import {
   ConstraintError,
   type CalendarBlock,
   type ConnectorToken,
+  type DeskConnection,
+  type DeskHandled,
+  type DeskPatch,
   type Device,
   type ItemFilter,
   type ItemPatch,
   type ItemRow,
+  type NewDeskConnection,
   type NewMessage,
   type Person,
   type Settings,
@@ -22,6 +26,8 @@ interface UserData {
   calendar: Map<string, CalendarBlock[]>;
   devices: Map<string, Device>;
   tokens: Map<string, ConnectorToken>;
+  desk: { row: DeskConnection; key_cipher: string } | null;
+  handled: Map<string, DeskHandled>;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -79,6 +85,8 @@ export class MemoryStore implements Store {
         calendar: new Map(),
         devices: new Map(),
         tokens: new Map(),
+        desk: null,
+        handled: new Map(),
       };
       this.users.set(userId, d);
     }
@@ -257,6 +265,57 @@ export class MemoryStore implements Store {
   async touchConnectorToken(userId: string, id: string, at: string) {
     const t = this.u(userId).tokens.get(id);
     if (t) t.last_used_at = at;
+  }
+
+  async getDesk(userId: string) {
+    const d = this.u(userId).desk;
+    return d ? clone(d.row) : null;
+  }
+  async getDeskSecret(userId: string) {
+    return this.u(userId).desk?.key_cipher ?? null;
+  }
+  async putDesk(userId: string, row: NewDeskConnection) {
+    const { key_cipher, ...rest } = clone(row);
+    const kept: DeskConnection = {
+      address: rest.address,
+      key_prefix: rest.key_prefix,
+      desk_name: rest.desk_name,
+      status: rest.status,
+      connected_at: rest.connected_at,
+      last_ok_at: rest.last_ok_at,
+      retry_at: rest.retry_at,
+      refresh_tried_at: rest.refresh_tried_at,
+      digest: rest.digest,
+      digest_at: rest.digest_at,
+    };
+    this.u(userId).desk = { row: kept, key_cipher };
+    return clone(kept);
+  }
+  async patchDesk(userId: string, patch: DeskPatch) {
+    const d = this.u(userId).desk;
+    if (!d) return null;
+    const p = clone(patch);
+    for (const k of ['desk_name', 'status', 'last_ok_at', 'retry_at', 'refresh_tried_at', 'digest', 'digest_at'] as const) {
+      if (p[k] !== undefined) (d.row as unknown as Record<string, unknown>)[k] = p[k];
+    }
+    return clone(d.row);
+  }
+  async deleteDesk(userId: string) {
+    const d = this.u(userId);
+    const had = d.desk !== null;
+    d.desk = null;
+    return had;
+  }
+  async listHandled(userId: string) {
+    return [...this.u(userId).handled.values()].map(clone);
+  }
+  async putHandled(userId: string, row: DeskHandled) {
+    const d = this.u(userId);
+    if (typeof row.ref !== 'string' || row.ref.length < 1 || row.ref.length > 120) throw new ConstraintError('desk_handled: ref length');
+    if (row.outcome !== 'added' && row.outcome !== 'skipped') throw new ConstraintError('desk_handled: outcome');
+    if (d.handled.has(row.ref)) return false;
+    d.handled.set(row.ref, clone(row));
+    return true;
   }
 }
 

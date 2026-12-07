@@ -16,6 +16,7 @@ import {
   waLink,
   CHASE_BUTTON_LABEL,
 } from '../rules';
+import { deskCardFor } from '../desk/service';
 import type { ItemRow, Person, Store } from '../store/types';
 
 const byDueThenCreated = (a: ItemRow, b: ItemRow) =>
@@ -46,7 +47,10 @@ function chaseButton(it: ItemRow, person: Person | undefined, today: string, opt
   };
 }
 
-/** Composes the State of 4.5 from the store with the rules of 4.6. Pure reads. */
+/**
+ * Composes the State of 4.5 from the store with the rules of 4.6. Reads only, except that the desk digest may be
+ * refreshed first (`ensureDesk`, 4.12), which never fails the read.
+ */
 export async function getState(store: Store, userId: string, now: Date): Promise<State> {
   const today = istDay(now);
   const [settings, people, all, blocks] = await Promise.all([
@@ -55,6 +59,7 @@ export async function getState(store: Store, userId: string, now: Date): Promise
     store.listItems(userId, { status: 'open' }),
     store.getCalendarDay(userId, today),
   ]);
+  const desk = await deskCardFor(store, userId, now, settings.desk_prompt_dismissed);
   const done = await store.listItems(userId, { status: 'done', day: today });
   const personById = new Map(people.map((p) => [p.id, p]));
 
@@ -205,6 +210,8 @@ export async function getState(store: Store, userId: string, now: Date): Promise
       choices: choiceRows,
       close,
       rows: [...decideRows, ...chaseRows],
+      // left out entirely when there is nothing to draw
+      ...(desk ? { desk } : {}),
     },
     today_screen: {
       title: 'Three things.',

@@ -1,13 +1,18 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { DeskDigest } from '../contract/desk';
 import { DEFAULT_SETTINGS } from './memory';
 import {
   ConstraintError,
   type CalendarBlock,
   type ConnectorToken,
+  type DeskConnection,
+  type DeskHandled,
+  type DeskPatch,
   type Device,
   type ItemFilter,
   type ItemPatch,
   type ItemRow,
+  type NewDeskConnection,
   type NewMessage,
   type Person,
   type Settings,
@@ -145,8 +150,37 @@ function toSettings(r: Row | null): Settings {
     day_end_min: (r.day_end_min as number) ?? DEFAULT_SETTINGS.day_end_min,
     suggestion_dismissed_on: (r.suggestion_dismissed_on as string | null) ?? null,
     last_rollover_on: (r.last_rollover_on as string | null) ?? null,
-    // the column arrives with migration 0004 (T31); until then it reads as false
-    desk_prompt_dismissed: (r.desk_prompt_dismissed as boolean | undefined) ?? false,
+    desk_prompt_dismissed: (r.desk_prompt_dismissed as boolean) ?? false,
+  };
+}
+
+/** Every desk_connections column except key_cipher, which only getDeskSecret selects. */
+const DESK_COLUMNS = 'address,key_prefix,desk_name,status,connected_at,last_ok_at,retry_at,refresh_tried_at,digest,digest_at';
+const DESK_PATCH_KEYS = ['desk_name', 'status', 'last_ok_at', 'retry_at', 'refresh_tried_at', 'digest', 'digest_at'] as const;
+
+function toDesk(r: Row): DeskConnection {
+  // a stored digest that no longer matches the shape reads as none (the next refresh rebuilds it)
+  const digest = r.digest === null || r.digest === undefined ? null : DeskDigest.safeParse(r.digest);
+  return {
+    address: r.address as string,
+    key_prefix: r.key_prefix as string,
+    desk_name: (r.desk_name as string | null) ?? null,
+    status: r.status as DeskConnection['status'],
+    connected_at: tsReq(r.connected_at),
+    last_ok_at: ts(r.last_ok_at),
+    retry_at: ts(r.retry_at),
+    refresh_tried_at: ts(r.refresh_tried_at),
+    digest: digest && digest.success ? digest.data : null,
+    digest_at: ts(r.digest_at),
+  };
+}
+
+function toHandled(r: Row): DeskHandled {
+  return {
+    ref: r.ref as string,
+    outcome: r.outcome as DeskHandled['outcome'],
+    item_id: (r.item_id as string | null) ?? null,
+    created_at: tsReq(r.created_at),
   };
 }
 
@@ -391,6 +425,74 @@ export function createSupabaseStore(): Store {
       if (!isUuid(id)) return;
       const res = await db().from('connector_tokens').update({ last_used_at: at }).eq('user_id', userId).eq('id', id);
       if (res.error) throw dbError('touchConnectorToken', res.error);
+    },
+
+    // ---- desk ----
+    async getDesk(userId) {
+      uid(userId, 'getDesk');
+      const res = await db().from('desk_connections').select(DESK_COLUMNS).eq('user_id', userId).maybeSingle();
+      const row = ok('getDesk', res) as Row | null;
+      return row ? toDesk(row) : null;
+    },
+    /** The only read of key_cipher. */
+    async getDeskSecret(userId) {
+      uid(userId, 'getDeskSecret');
+      const res = await db().from('desk_connections').select('key_cipher').eq('user_id', userId).maybeSingle();
+      const row = ok('getDeskSecret', res) as Row | null;
+      return row && typeof row.key_cipher === 'string' ? row.key_cipher : null;
+    },
+    async putDesk(userId, row: NewDeskConnection) {
+      uid(userId, 'putDesk');
+      const values: Row = {
+        user_id: userId,
+        address: row.address,
+        key_cipher: row.key_cipher,
+        key_prefix: row.key_prefix,
+        desk_name: row.desk_name,
+        status: row.status,
+        connected_at: row.connected_at,
+        last_ok_at: row.last_ok_at,
+        retry_at: row.retry_at,
+        refresh_tried_at: row.refresh_tried_at,
+        digest: row.digest,
+        digest_at: row.digest_at,
+      };
+      const res = await db().from('desk_connections').upsert(values, { onConflict: 'user_id' }).select(DESK_COLUMNS).single();
+      return toDesk(ok('putDesk', res) as Row);
+    },
+    async patchDesk(userId, patch: DeskPatch) {
+      uid(userId, 'patchDesk');
+      const values: Row = {};
+      for (const k of DESK_PATCH_KEYS) if (patch[k] !== undefined) values[k] = patch[k];
+      if (Object.keys(values).length === 0) return store.getDesk(userId);
+      const res = await db().from('desk_connections').update(values).eq('user_id', userId).select(DESK_COLUMNS).maybeSingle();
+      const row = ok('patchDesk', res) as Row | null;
+      return row ? toDesk(row) : null;
+    },
+    async deleteDesk(userId) {
+      uid(userId, 'deleteDesk');
+      const res = await db().from('desk_connections').delete().eq('user_id', userId).select('user_id');
+      return (ok('deleteDesk', res) as Row[]).length > 0;
+    },
+    async listHandled(userId) {
+      uid(userId, 'listHandled');
+      const res = await db().from('desk_handled').select('ref,outcome,item_id,created_at').eq('user_id', userId).order('created_at', { ascending: true });
+      return (ok('listHandled', res) as Row[]).map(toHandled);
+    },
+    async putHandled(userId, row: DeskHandled) {
+      uid(userId, 'putHandled');
+      const res = await db().from('desk_handled').insert({
+        user_id: userId,
+        ref: row.ref,
+        outcome: row.outcome,
+        item_id: row.item_id,
+        created_at: row.created_at,
+      });
+      if (res.error) {
+        if (res.error.code === '23505') return false; // the primary key (user_id, ref): already handled
+        throw dbError('putHandled', res.error);
+      }
+      return true;
     },
   };
   return store;
