@@ -1,8 +1,316 @@
+import Anthropic from '@anthropic-ai/sdk';
+import type {
+  ContentBlock,
+  Message as ApiMessage,
+  MessageCreateParamsNonStreaming,
+  MessageParam,
+  ToolResultBlockParam,
+  ToolUseBlock,
+} from '@anthropic-ai/sdk/resources/messages';
+import { z } from 'zod';
+import {
+  AddItemArgs,
+  CloseItemToolArgs,
+  DayChangedArgs,
+  FindItemsToolArgs,
+  HandOffArgs,
+  ScheduleItemToolArgs,
+  SetPersonPhoneArgs,
+  UpdateItemArgs,
+  type Block,
+} from '../contract';
+import type { Domain } from '../domain';
+import { getDomain } from '../domain/instance';
+import { getState } from '../domain/state';
+import { toMessage } from '../http';
+import { istDay } from '../rules';
+import { getStore } from '../store';
+import type { Store } from '../store/types';
 import type { Assistant } from './index';
+import { stateBlock, SYSTEM_PROMPT, turnMessages } from './prompt';
+import { buildBlocks, failureBlocks, parseReply, REPLY_FORMAT } from './reply';
+import { TOOLS } from './tools';
 
-/** Stub: T16 replaces it with the Messages API assistant. */
-export const liveAssistant: Assistant = {
-  async reply() {
-    throw new Error('not implemented');
-  },
+/** The one method of the SDK client the assistant uses. Tests inject a mock with the same shape. */
+export interface MessagesClient {
+  messages: { create(params: MessageCreateParamsNonStreaming): Promise<ApiMessage> };
+}
+
+export const DEFAULT_MODEL = 'claude-opus-5-5';
+export const MAX_TOKENS = 4000;
+/** Model calls per turn, tool rounds included. */
+export const MAX_CALLS = 5;
+/** Stored messages replayed as plain text before the state. */
+export const HISTORY = 12;
+/** Fixed line stored when the model declines (`stop_reason: "refusal"`). */
+export const REFUSAL_TEXT = 'I cannot help with that one.';
+
+/** Stored on the assistant message (4.2 `messages.usage`). */
+export interface TurnUsage {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  model: string;
+  ms: number;
+  calls: number;
+  stop: string | null;
+  tools: { name: string; ok: boolean }[];
+  error?: string;
+}
+
+/* ---- Tools: every argument is validated before use; the user id always comes from the session ---- */
+
+type ToolOutcome = { ok: true; result: unknown } | { ok: false; error: string; message: string; details?: Record<string, unknown> };
+
+interface ToolEnv {
+  store: Store;
+  domain: Domain;
+  userId: string;
+  now: Date;
+}
+
+/** Strict copies of the 4.3 argument schemas: unknown keys are refused, not stripped. */
+const ARGS = {
+  add_item: AddItemArgs.strict(),
+  update_item: UpdateItemArgs.strict(),
+  schedule_item: ScheduleItemToolArgs.strict(),
+  close_item: CloseItemToolArgs.strict(),
+  hand_off: HandOffArgs.strict(),
+  day_changed: DayChangedArgs.strict(),
+  set_person_phone: SetPersonPhoneArgs.strict(),
+  find_items: FindItemsToolArgs.strict(),
 };
+
+async function runOp(env: ToolEnv, op: string, args: unknown): Promise<ToolOutcome> {
+  const out = await env.domain.runOp(env.userId, op, args, { now: env.now, actor: 'assistant' });
+  return out.ok ? { ok: true, result: out.result } : { ok: false, error: out.code, message: out.message, details: out.details };
+}
+
+/** Phone numbers never go back to the model. */
+function withoutPhone(result: unknown): unknown {
+  const r = result as { person?: { name?: string } };
+  return r && r.person ? { person: { name: r.person.name, has_phone: true } } : result;
+}
+
+async function findItems(env: ToolEnv, a: z.infer<typeof FindItemsToolArgs>): Promise<ToolOutcome> {
+  const [items, people] = await Promise.all([
+    env.store.listItems(env.userId, a.include_closed ? {} : { status: 'open' }),
+    env.store.listPeople(env.userId),
+  ]);
+  const names = new Map(people.map((p) => [p.id, p.name]));
+  const words = a.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = items
+    .map((it) => ({ it, person: it.person_id ? (names.get(it.person_id) ?? null) : null }))
+    .filter(({ it, person }) => {
+      const hay = `${it.title} ${it.short_title ?? ''} ${person ?? ''} ${it.kind}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    })
+    .sort((x, y) => (x.it.created_at < y.it.created_at ? 1 : -1))
+    .slice(0, 30)
+    .map(({ it, person }) => ({
+      id: it.id,
+      kind: it.kind,
+      title: it.title,
+      person,
+      due: it.due_date,
+      day: it.day,
+      status: it.status,
+      decision: it.decision,
+      created: istDay(new Date(it.created_at)),
+      closed: it.done_at ? istDay(new Date(it.done_at)) : null,
+    }));
+  return { ok: true, result: { items: found, count: found.length } };
+}
+
+type Handler = (env: ToolEnv, input: unknown) => Promise<ToolOutcome>;
+
+/** Validates with `schema`, then runs. A failed validation is a `bad_request` tool result, never a write. */
+function tool<S extends z.ZodType>(schema: S, run: (env: ToolEnv, args: z.infer<S>) => Promise<ToolOutcome>): Handler {
+  return async (env, input) => {
+    const parsed = schema.safeParse(input);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: 'bad_request',
+        message: 'The arguments do not match the tool.',
+        details: { issues: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) },
+      };
+    }
+    return run(env, parsed.data);
+  };
+}
+
+/** One handler per tool in `TOOLS`. A name with no handler gets an `unknown_tool` error result. */
+const HANDLERS: Record<string, Handler> = {
+  add_item: tool(ARGS.add_item, (env, a) => runOp(env, 'add_item', a)),
+  update_item: tool(ARGS.update_item, (env, a) => runOp(env, 'update_item', a)),
+  schedule_item: tool(ARGS.schedule_item, (env, a) => runOp(env, 'schedule', a)),
+  close_item: tool(ARGS.close_item, (env, a) => {
+    if (a.outcome === 'done') return runOp(env, 'complete', { item_id: a.item_id });
+    if (a.outcome === 'dropped') return runOp(env, 'drop', { item_id: a.item_id });
+    return runOp(env, 'decide', { item_id: a.item_id, decision: a.outcome });
+  }),
+  hand_off: tool(ARGS.hand_off, (env, a) => runOp(env, 'hand_off', a)),
+  day_changed: tool(ARGS.day_changed, (env, a) => runOp(env, 'day_changed', a)),
+  set_person_phone: tool(ARGS.set_person_phone, async (env, a) => {
+    const out = await runOp(env, 'set_person_phone', a);
+    return out.ok ? { ok: true, result: withoutPhone(out.result) } : out;
+  }),
+  find_items: tool(ARGS.find_items, findItems),
+};
+
+const DECLARED = new Set(TOOLS.map((t) => t.name));
+
+/** Runs one tool call. Exported for tests. */
+export async function runTool(env: ToolEnv, name: string, input: unknown): Promise<ToolOutcome> {
+  const handler = Object.hasOwn(HANDLERS, name) && DECLARED.has(name) ? HANDLERS[name] : undefined;
+  if (!handler) return { ok: false, error: 'unknown_tool', message: `There is no tool named "${name}".` };
+  try {
+    return await handler(env, input);
+  } catch {
+    return { ok: false, error: 'server_error', message: 'The tool failed.' };
+  }
+}
+
+/* ---- The turn ---- */
+
+export interface LiveAssistantOptions {
+  /** Builds the SDK client for one turn. Default: a real client keyed from `ANTHROPIC_API_KEY` at call time. */
+  client?: () => MessagesClient;
+  store?: () => Store;
+  domain?: () => Domain;
+  /** Default: `ACE_MODEL`, else `claude-opus-5-5`. */
+  model?: string;
+}
+
+function defaultClient(): MessagesClient {
+  // Read at call time and passed straight into the client; never logged or stored.
+  return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 30_000 });
+}
+
+/** The fixed request fields; only `messages` changes between calls. */
+export function requestFor(model: string, messages: MessageParam[]): MessageCreateParamsNonStreaming {
+  return {
+    model,
+    max_tokens: MAX_TOKENS,
+    system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
+    tools: TOOLS,
+    output_config: { effort: 'low', format: REPLY_FORMAT },
+    messages,
+  };
+}
+
+/** Error description safe to store: the class and status only (never headers, bodies or the key). */
+function errorTag(e: unknown): string {
+  if (e instanceof Anthropic.APIError) return `${e.constructor.name}${e.status ? ` ${e.status}` : ''}`;
+  return e instanceof Error ? e.name : 'Error';
+}
+
+export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant {
+  const makeClient = opts.client ?? defaultClient;
+  const storeOf = opts.store ?? getStore;
+  const domainOf = opts.domain ?? getDomain;
+
+  return {
+    async reply(userId, text, now) {
+      const started = Date.now();
+      const store = storeOf();
+      const domain = domainOf();
+      const model = opts.model ?? process.env.ACE_MODEL ?? DEFAULT_MODEL;
+      const usage: TurnUsage = { input: 0, output: 0, cache_read: 0, cache_write: 0, model, ms: 0, calls: 0, stop: null, tools: [] };
+
+      // History first, so it never contains the message being answered.
+      const { messages: history } = await store.listMessages(userId, { before: now.toISOString(), limit: HISTORY });
+      const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: now.toISOString() });
+
+      const runTurn = async (): Promise<Block[]> => {
+        await domain.ensureRollover(userId, now);
+        const [items, people, state] = await Promise.all([
+          store.listItems(userId, { status: 'open' }),
+          store.listPeople(userId),
+          getState(store, userId, now),
+        ]);
+        const stateText = stateBlock({
+          now,
+          items,
+          people,
+          freeMinutes: state.brief.day.free_minutes,
+          neededMinutes: state.brief.day.needed_minutes,
+          calendarKnown: state.brief.day.calendar_known,
+        });
+        const messages = turnMessages(history, stateText, text);
+        const client = makeClient();
+        const env: ToolEnv = { store, domain, userId, now };
+
+        for (let call = 0; call < MAX_CALLS; call++) {
+          const res = await client.messages.create(requestFor(model, messages));
+          usage.calls += 1;
+          usage.model = res.model ?? model;
+          usage.stop = res.stop_reason;
+          usage.input += res.usage?.input_tokens ?? 0;
+          usage.output += res.usage?.output_tokens ?? 0;
+          usage.cache_read += res.usage?.cache_read_input_tokens ?? 0;
+          usage.cache_write += res.usage?.cache_creation_input_tokens ?? 0;
+
+          // Before reading any content: a refusal or a cut-off reply is never acted on.
+          if (res.stop_reason === 'refusal') return [{ type: 'text', text: REFUSAL_TEXT }];
+          if (res.stop_reason === 'max_tokens') return failureBlocks();
+
+          const content: ContentBlock[] = res.content ?? [];
+          if (res.stop_reason === 'tool_use') {
+            const calls = content.filter((b): b is ToolUseBlock => b.type === 'tool_use');
+            if (calls.length === 0) return failureBlocks();
+            // The assistant content goes back unchanged (thinking blocks included) inside this turn.
+            messages.push({ role: 'assistant', content });
+            const results: ToolResultBlockParam[] = [];
+            for (const c of calls) {
+              const out = await runTool(env, c.name, c.input);
+              usage.tools.push({ name: c.name, ok: out.ok });
+              results.push(
+                out.ok
+                  ? { type: 'tool_result', tool_use_id: c.id, content: JSON.stringify(out.result) }
+                  : {
+                      type: 'tool_result',
+                      tool_use_id: c.id,
+                      is_error: true,
+                      content: JSON.stringify({ error: out.error, message: out.message, ...(out.details ? { details: out.details } : {}) }),
+                    },
+              );
+            }
+            messages.push({ role: 'user', content: results });
+            continue;
+          }
+
+          if (res.stop_reason !== 'end_turn' && res.stop_reason !== 'stop_sequence') return failureBlocks();
+          const finalText = content
+            .filter((b) => b.type === 'text')
+            .map((b) => (b as { text: string }).text)
+            .join('');
+          const reply = parseReply(finalText);
+          if (!reply) return failureBlocks();
+          return buildBlocks(reply, { store, userId, now });
+        }
+        return failureBlocks();
+      };
+
+      let blocks: Block[];
+      try {
+        blocks = await runTurn();
+      } catch (e) {
+        usage.error = errorTag(e);
+        console.error(`assistant: model call failed (${usage.error})`);
+        blocks = failureBlocks();
+      }
+
+      usage.ms = Date.now() - started;
+      // Always after his message, and roughly when the answer really arrived.
+      const at = new Date(now.getTime() + Math.max(1, usage.ms)).toISOString();
+      const assistantMessage = await store.insertMessage(userId, { role: 'assistant', origin: 'chat', blocks, usage, created_at: at });
+      return { userMessage: toMessage(userMessage), assistantMessage: toMessage(assistantMessage) };
+    },
+  };
+}
+
+/** The live assistant used by `getAssistant()` when `ACE_ASSISTANT=live`. */
+export const liveAssistant: Assistant = createLiveAssistant();
