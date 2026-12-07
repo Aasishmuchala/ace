@@ -40,3 +40,22 @@ Redeploy (from `server/`, after committing):
 ```
 cd ~/Desktop/ace/server && ~/.nvm/versions/node/v22.4.0/bin/vercel deploy --prod --yes --scope sthyra1
 ```
+
+## Checks
+
+Four checks run against production. No results are recorded here yet; each run adds its result under its own heading.
+
+Server settings the checks need (Production, names only): `ACE_STORE` = `supabase`, `ACE_ASSISTANT` = `live`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `ANTHROPIC_API_KEY`, `CRON_SECRET` (32 characters or more), and `SUPABASE_PUBLISHABLE_KEY` (the public key in the Supabase section above; a plain value, not sensitive). Without `SUPABASE_PUBLISHABLE_KEY` the sign-in and REST checks of the self-test fail with the detail "SUPABASE_PUBLISHABLE_KEY is not set"; the other checks still run. `ACE_MODEL` is optional.
+
+The secret for every call is `.secrets/ops` (the same value as `CRON_SECRET`). The scripts read it themselves and never print it. The base URL is the first `https://*.vercel.app` address in this file, or the first argument, or `ACE_BASE_URL`.
+
+| Check | How to run | What it does |
+|---|---|---|
+| Deep health | `curl -s -H "Authorization: Bearer $(cat ~/Desktop/ace/.secrets/ops)" "<url>/api/health?deep=1"` | One read through the store; answers `deep: true` and `read_ms`. Without `deep=1` the route is public and touches no database. |
+| Self-test | `curl -s -X POST -H "Authorization: Bearer $(cat ~/Desktop/ace/.secrets/ops)" <url>/api/ops/selftest` | Returns `{ pass, checks: [{ name, pass, ms, detail }] }`. Makes two temporary users (`selftest-<uuid>@ace.invalid`), runs the store contract, the ten simultaneous "schedule today" calls (exactly 3 placed), store isolation, the REST checks with each user's own session, and one live assistant turn; then deletes both users and all their rows. The `cleanup` check fails if any `selftest-` user is left. In memory mode the route answers 404. |
+| Burst | `node scripts/burst.mjs` | 30 simultaneous deep-health requests, twice. Prints "N of 60 responses with status 200" and the slowest time; exits 1 unless all 60 are 200 and the slowest is under 5000 ms. |
+| Assistant evals | `node scripts/eval-assistant.mjs` | Calls `POST /api/ops/selftest?mode=eval`: the 11 assistant cases on the live model, each on its own temporary user seeded with the design seed, at the demo clock. Prints pass or fail per case, median latency and tokens; exits 1 under 10 of 11. Takes up to about 3 minutes. |
+
+Time limit: the self-test route is allowed 300 seconds (`export const maxDuration = 300` in the route file, and the entry `app/api/ops/selftest/route.ts` in `server/vercel.json`, listed before the 60-second `app/api/**` entry). The eval run stops starting new cases after 270 seconds and reports the rest as failed.
+
+If a run is cut off before it deletes its users, delete them in the Supabase dashboard (Authentication, Users, emails starting `selftest-`) or run the self-test again after fixing the cause; the `cleanup` check shows how many are left.

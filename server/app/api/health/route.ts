@@ -1,7 +1,17 @@
 import pkg from '../../../package.json';
 import { assistantMode, handle, json, storeMode } from '../../../lib/http';
+import { requireOpsSecret } from '../../../lib/ops/auth';
+import { getStore } from '../../../lib/store';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export const GET = handle(async () => json({ ok: true, store: storeMode(), assistant: assistantMode(), version: pkg.version }));
+/** Public and database-free; with `?deep=1` it needs the ops secret and does one cheap read through the store. */
+export const GET = handle(async (req?: Request) => {
+  const base = { ok: true, store: storeMode(), assistant: assistantMode(), version: pkg.version };
+  if (req === undefined || new URL(req.url).searchParams.get('deep') !== '1') return json(base);
+  requireOpsSecret(req);
+  const t = Date.now();
+  await getStore().getSettings('00000000-0000-4000-8000-000000000000');
+  return json({ ...base, deep: true, read_ms: Date.now() - t });
+});

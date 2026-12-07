@@ -1,0 +1,19 @@
+import { ApiError, handle, json, storeMode } from '../../../../lib/http';
+import { requireOpsSecret } from '../../../../lib/ops/auth';
+import { realEvalDeps, realSelftestDeps } from '../../../../lib/ops/deps';
+import { runEvalMode } from '../../../../lib/ops/eval';
+import { runSelftest } from '../../../../lib/ops/selftest';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+// Live model turns take a while; vercel.json holds the same 300 for this file.
+export const maxDuration = 300;
+
+export const POST = handle(async (req: Request) => {
+  requireOpsSecret(req);
+  if (storeMode() !== 'supabase') throw new ApiError('not_found', 'Not found.');
+  const mode = new URL(req.url).searchParams.get('mode');
+  if (mode === 'eval') return json(await runEvalMode(realEvalDeps()));
+  if (mode !== null && mode !== '') throw new ApiError('bad_request', 'Unknown mode.');
+  return json(await runSelftest(realSelftestDeps()));
+});

@@ -1,0 +1,97 @@
+import { createClient } from '@supabase/supabase-js';
+import { createLiveAssistant } from '../assistant/live';
+import { createDomain } from '../domain';
+import { DEMO_NOW, seedDesign } from '../store/seed';
+import { getStore } from '../store';
+import { getSupabaseClient } from '../store/supabase';
+import type { EvalDeps } from './eval';
+import { rekeyed } from './rekey';
+import type { AdminUsers, SelftestDeps } from './selftest';
+
+/** The real dependencies of the self-test routes (Supabase mode only). */
+
+// Children first: items point at people.
+const TABLES = ['items', 'people', 'messages', 'calendar_blocks', 'devices', 'connector_tokens', 'settings'] as const;
+
+function realAdmin(): AdminUsers {
+  const db = getSupabaseClient();
+  return {
+    async createUser(email, password) {
+      const { data, error } = await db.auth.admin.createUser({ email, password, email_confirm: true });
+      if (error || !data?.user?.id) throw new Error(`admin createUser failed (${error?.status ?? 'no id'})`);
+      return data.user.id;
+    },
+    async deleteUser(id) {
+      const { error } = await db.auth.admin.deleteUser(id);
+      if (error) throw new Error(`admin deleteUser failed (${error.status ?? 'unknown'})`);
+    },
+    async purgeRows(id) {
+      for (const table of TABLES) {
+        const { error } = await db.from(table).delete().eq('user_id', id);
+        if (error) throw new Error(`delete from ${table} failed (${error.code ?? 'unknown'})`);
+      }
+    },
+    async leftoverCount() {
+      let count = 0;
+      for (let page = 1; page <= 10; page++) {
+        const { data, error } = await db.auth.admin.listUsers({ page, perPage: 1000 });
+        if (error) throw new Error(`admin listUsers failed (${error.status ?? 'unknown'})`);
+        const users = data?.users ?? [];
+        count += users.filter((u) => (u.email ?? '').startsWith('selftest-')).length;
+        if (users.length < 1000) break;
+      }
+      return count;
+    },
+  };
+}
+
+const publishableKey = () => process.env.SUPABASE_PUBLISHABLE_KEY ?? '';
+
+export function realSelftestDeps(): SelftestDeps {
+  return {
+    admin: realAdmin(),
+    store: getStore(),
+    makeDomain: createDomain,
+    async signIn(email, password) {
+      const url = process.env.SUPABASE_URL;
+      const key = publishableKey();
+      if (!url) throw new Error('SUPABASE_URL is not set');
+      if (!key) throw new Error('SUPABASE_PUBLISHABLE_KEY is not set');
+      const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+      const { data, error } = await client.auth.signInWithPassword({ email, password });
+      const token = data?.session?.access_token;
+      if (error || !token) throw new Error(`sign-in failed (${error?.status ?? 'no session'})`);
+      return token;
+    },
+    async rest(table, query, token) {
+      const url = process.env.SUPABASE_URL;
+      const key = publishableKey();
+      if (!url) throw new Error('SUPABASE_URL is not set');
+      if (!key) throw new Error('SUPABASE_PUBLISHABLE_KEY is not set');
+      const res = await fetch(`${url}/rest/v1/${table}?${query}`, {
+        headers: { apikey: key, authorization: `Bearer ${token}`, accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      let body: unknown = null;
+      try {
+        body = await res.json();
+      } catch {
+        body = null;
+      }
+      return { status: res.status, body };
+    },
+    assistant: createLiveAssistant(),
+    now: () => new Date(),
+    secrets: () => [process.env.CRON_SECRET, process.env.SUPABASE_SECRET_KEY, process.env.SUPABASE_PUBLISHABLE_KEY, process.env.ANTHROPIC_API_KEY].filter((s): s is string => !!s),
+  };
+}
+
+export function realEvalDeps(): EvalDeps {
+  return {
+    admin: realAdmin(),
+    store: getStore(),
+    assistant: createLiveAssistant(),
+    now: new Date(DEMO_NOW),
+    seed: (store, userId) => seedDesign(rekeyed(store), userId),
+  };
+}
