@@ -1,11 +1,12 @@
 import Foundation
 
-// T22 replaces this with on-device speech behind `VoiceEngine` (App/Protocols.swift).
-
-/// The voice engine the composer uses. Default: unavailable, so the mic opens the keyboard.
+/// The voice engine the composer uses. Fixture mode (`-ACEFixture`, every UI test) gets the unavailable engine, so
+/// the mic opens the keyboard and no test meets a permission dialog. Otherwise on-device speech
+/// (`OnDeviceVoiceEngine`), which reports unavailable when this phone cannot recognise speech without the network.
 @MainActor
 func makeVoiceEngine() -> any VoiceEngine {
-    UnavailableVoiceEngine()
+    if LaunchOptions.current.isFixture { return UnavailableVoiceEngine() }
+    return OnDeviceVoiceEngine()
 }
 
 @MainActor
