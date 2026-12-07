@@ -1,24 +1,29 @@
+import Foundation
 import Observation
 import SwiftUI
 
-// T20 replaces both factories with the Supabase session and the sign-in screen. Until then, and later in fixture
-// mode or against the local server, the app runs on the dev session.
-
-/// The session the app runs with. Default: always signed in with the local server's dev token.
+/// The session the app runs with:
+/// - `-ACESignInStub` (Debug builds only): a stub that starts signed out and accepts one made-up pair (`SignInStub`).
+/// - `-ACEFixture`, or a server on this Mac (simulator Debug builds, `-ACEBaseURL http://localhost...`): the dev
+///   session, always signed in with the local server's dev token.
+/// - Otherwise: the Supabase session (email and password, kept in the Keychain, refreshed automatically).
 @MainActor
 func makeSessionStore() -> any SessionStore {
-    DevSessionStore()
+    #if DEBUG
+    if SignInStub.isOn { return SignInStub.makeStore() }
+    #endif
+    if LaunchOptions.current.isFixture || AppConfig.isLocalServer { return DevSessionStore() }
+    let key = AppConfig.supabasePublishableKey
+    guard let url = URL(string: AppConfig.supabaseURL), url.host != nil, !key.isEmpty else {
+        return UnconfiguredSessionStore()
+    }
+    return SupabaseSessionStore(url: url, publishableKey: key)
 }
 
-/// The screen shown when signed out. Placeholder.
+/// The screen shown when signed out.
 @MainActor @ViewBuilder
 func makeSignInView() -> some View {
-    VStack(spacing: 12) {
-        Text("ACE").textStyle(ACEType.wordmark).foregroundStyle(ACEColor.ivory)
-        SmallLabel("Signed out")
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background { GlowBackground(glow: .brief) }
+    SignInView()
 }
 
 /// Always signed in; the bearer is `dev`, the local memory server's `ACE_DEV_TOKEN`.
@@ -37,4 +42,17 @@ final class DevSessionStore: SessionStore {
     func signIn(email: String, password: String) async throws { isSignedIn = true }
 
     func signOut() async { isSignedIn = false }
+}
+
+/// A build without `SUPABASE_URL` or `SUPABASE_PUBLISHABLE_KEY`: signed out, and sign-in cannot succeed.
+@MainActor
+@Observable
+final class UnconfiguredSessionStore: SessionStore {
+    private(set) var isSignedIn = false
+
+    func currentToken() async throws -> String { throw URLError(.userAuthenticationRequired) }
+
+    func signIn(email: String, password: String) async throws { throw URLError(.cannotFindHost) }
+
+    func signOut() async {}
 }
