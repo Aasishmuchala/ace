@@ -896,3 +896,13 @@ Stage 6, could not verify:
 - 2026-12-07, orchestrator edit after reviewing the revision (no task added or renumbered): the desk's API document is read from a copy the orchestrator places at `~/Desktop/ace/docs/reference/sthyra-desk-api.md`, taken from the GitHub repo he named at commit `d437194`. The first draft pointed builders at the desk's own folder on this Mac, which this session was not given access to. Affected text: the first paragraph of 4.12 and T30's spec.
 - 2026-12-07, his instruction ("rename from AAJ to something 3 letter one, english only"): the app is now **ACE**. Every name follows it: the folders `~/Desktop/ace` and `~/Desktop/ace-hidden`, bundle id `com.aasish.ace`, the package `ACEKit`, settings `ACE_*`, the header `x-ace-now`, the connector key prefix `ace_`, connector tools `ace_*`, and the hosted project names `ace`. The design files' wordmark and copy say ACE. No task, rule or number changed. Earlier entries in this list were renamed with the rest of the file.
 - 2026-12-07, orchestrator notes for running the build (no rule changed): (a) section 6 is kept outside the repo, and the copy in the repo holds a stub; (b) T7 starts after T4, so its type check has the rules module to import; (c) T8's build scripts use the repo's own `ios/DerivedData` and take the simulator name from `ACE_SIM` when it is set, and T6's `scripts/dev.sh` takes its port from `ACE_PORT` (default 4127), so two tasks can build and run side by side; (d) T9, T10 and T11 are built in separate git worktrees under `.worktrees/` and merged by the orchestrator.
+
+## Build log (orchestrator)
+
+Each line: task, the model that built it, the commit, and what the orchestrator re-ran itself.
+
+- [x] T3 (sonnet) `1f9567b` — `tsc` 0; contract tests 6 pass; fonts and fixture values checked against 4.7.
+- [x] T4 (sonnet) `52011e7` — `vitest run test/rules` 26 tests, 115 expects; `tsc` 0; clock grep empty.
+- [x] T5 (sonnet) `9fa18c6` — `vitest run test/domain` 62 tests, 171 expects, the four named cases present; `tsc` 0; no import of `lib/rules`.
+- [x] T13 part A (user said yes; orchestrator) — Supabase project `ace` created in `ap-south-1`, ref `hfdyiilutcwjcyrugsnq`, $0 a month, status active. Part C (Vercel sign-in) was already done. Part B (his own sign-in in the dashboard) is still his.
+- [x] T30 (sonnet) `6064837` — `vitest run test/desk/rules` 33 tests, 93 expects; clock grep empty; 7 fixtures, each found verbatim in the API document; `overview.late.json` differs from `overview.json` only as 4.12 says.

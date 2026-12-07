@@ -105,6 +105,9 @@ export function chaseText(a: { personName: string; title: string; due: string; t
   return `Hi ${first}, checking in on ${thing}, due ${weekdayDayMonth(a.due)}. Is it on track?`;
 }
 
+/** Label of the chase row's button on the Brief. Kept here so every WhatsApp string lives in this one file. */
+export const CHASE_BUTTON_LABEL = 'WhatsApp';
+
 export function waLink(phone: string | null, text: string): string {
   return `https://wa.me/${phone ?? ''}?text=${encodeURIComponent(text)}`;
 }

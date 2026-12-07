@@ -14,6 +14,7 @@ import {
   numberWord,
   timeLabel,
   waLink,
+  CHASE_BUTTON_LABEL,
 } from '../rules';
 import type { ItemRow, Person, Store } from '../store/types';
 
@@ -100,7 +101,7 @@ export async function getState(store: Store, userId: string, now: Date): Promise
       label_detail: due.text,
       detail_accent: true,
       title: `${p?.name ?? ''} · ${lowerFirst(i.title)}`,
-      buttons: [chaseButton(i, p, today, { label: 'WhatsApp', style: 'outline' })],
+      buttons: [chaseButton(i, p, today, { label: CHASE_BUTTON_LABEL, style: 'outline' })],
     };
   });
 

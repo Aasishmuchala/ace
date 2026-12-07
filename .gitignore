@@ -8,3 +8,5 @@ ios/Config/Local.xcconfig
 DerivedData
 ios/screenshots
 .worktrees
+tsconfig.tsbuildinfo
+next-env.d.ts
