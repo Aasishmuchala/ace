@@ -1,8 +1,8 @@
 // Settings shared by every configuration. Tracked; holds no secret.
 // In xcconfig files "//" starts a comment, so URLs are written as https:/$()/host.
 
-// The production server. Placeholder until T17 publishes the server.
-ACE_BASE_URL_PROD = https:/$()/ace-server.invalid
+// The production server (Vercel project `ace`, see docs/DEPLOY.md).
+ACE_BASE_URL_PROD = https:/$()/ace-inky-six.vercel.app
 
 // Public values meant for apps; filled by T20. The publishable key is not a secret.
 SUPABASE_URL =
