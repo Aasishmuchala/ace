@@ -1,12 +1,15 @@
 import ACEKit
 import Foundation
 
-// T23 replaces this with an EventKit source behind `CalendarSource` (App/Protocols.swift).
-
-/// The calendar source `AppModel.load()` syncs before each state fetch. Default: does nothing.
+/// The calendar source `AppModel.load()` syncs before each state fetch. Fixture mode (`-ACEFixture`, every UI
+/// test) gets a source that does nothing and never shows a permission prompt; otherwise EventKit.
+/// `-ACENoCalendar` does the same against a live server: the demo and the live-local UI test use it, so the
+/// simulator's empty calendar never replaces the sample day's meetings.
 @MainActor
 func makeCalendarSource() -> any CalendarSource {
-    NoCalendarSource()
+    if LaunchOptions.current.isFixture { return NoCalendarSource() }
+    if ProcessInfo.processInfo.arguments.contains("-ACENoCalendar") { return NoCalendarSource() }
+    return EventKitCalendarSource()
 }
 
 @MainActor
