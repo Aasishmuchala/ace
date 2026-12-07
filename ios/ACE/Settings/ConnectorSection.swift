@@ -44,7 +44,7 @@ struct ConnectorSection: View {
                         .onSubmit { Task { await create() } }
                         .fieldBox()
                         .accessibilityIdentifier("settings.connector.label")
-                    Button { Task { await create() } } label: { Text("Create key").padding(.horizontal, 14) }
+                    Button { Task { await create() } } label: { Text("Create key") }
                         .buttonStyle(ACEButtonStyle(kind: .outline, height: 52))
                         .fixedSize()
                         .disabled(trimmedLabel.isEmpty || isCreating)
@@ -169,12 +169,12 @@ private struct NewKeyCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button(action: onCopy) { Text(copied ? "Copied" : "Copy").frame(maxWidth: .infinity) }
-                        .buttonStyle(ACEButtonStyle(kind: .primary))
+                        .buttonStyle(ACEButtonStyle(kind: .primary, sidePadding: 0))
                         .accessibilityIdentifier("settings.connector.copy")
                     ShareLink(item: key.token) { Text("Share").frame(maxWidth: .infinity) }
-                        .buttonStyle(ACEButtonStyle(kind: .outline))
+                        .buttonStyle(ACEButtonStyle(kind: .outline, sidePadding: 0))
                         .accessibilityIdentifier("settings.connector.share")
-                    Button(action: onDone) { Text("Done").padding(.horizontal, 14) }
+                    Button(action: onDone) { Text("Done") }
                         .buttonStyle(ACEButtonStyle(kind: .outline))
                         .accessibilityIdentifier("settings.connector.newKey.done")
                 }
@@ -201,7 +201,7 @@ private struct KeyRow: View {
                     .foregroundStyle(ACEColor.muted)
             }
             Spacer(minLength: 8)
-            Button(action: onRevoke) { Text("Revoke").padding(.horizontal, 14) }
+            Button(action: onRevoke) { Text("Revoke") }
                 .buttonStyle(ACEButtonStyle(kind: .outline))
                 .fixedSize()
                 .disabled(busy)
