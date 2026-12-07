@@ -19,8 +19,9 @@ struct MicCircle: View {
     }
 }
 
-/// The resting composer bar from Main.dc.html: 56 high, radius 12, #1A1918 fill, 1 pt #3D3D3A border,
-/// padding 0 16 0 8, the mic circle then the placeholder "Tell ACE anything" (Inter 15, #B0AEA5), 12 apart.
+/// The resting composer bar from Main.dc.html: 56 high inside its 1 pt #3D3D3A border (CSS content-box, so 58
+/// overall), radius 12, #1A1918 fill, padding 0 16 0 8, the mic circle then the placeholder "Tell ACE anything"
+/// (Inter 15, #B0AEA5), 12 apart.
 /// The whole bar is one button (Brief opens Thread with it; Thread's own composer may reuse the look).
 struct ComposerBar: View {
     var placeholder = "Tell ACE anything"
@@ -39,17 +40,19 @@ struct ComposerBar: View {
             .padding(.trailing, 16)
             .frame(height: ACEMetrics.composerHeight)
             .frame(maxWidth: .infinity)
+            .padding(ACEMetrics.composerBorder)
             .background {
                 RoundedRectangle(cornerRadius: ACEMetrics.cardRadius, style: .continuous).fill(ACEColor.card)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: ACEMetrics.cardRadius, style: .continuous)
-                    .strokeBorder(ACEColor.busy, lineWidth: 1)
+                    .strokeBorder(ACEColor.busy, lineWidth: ACEMetrics.composerBorder)
             }
             .contentShape(RoundedRectangle(cornerRadius: ACEMetrics.cardRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("composer")
         .accessibilityLabel(placeholder)
+        .accessibilityHint("Opens the thread")
     }
 }

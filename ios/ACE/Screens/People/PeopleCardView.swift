@@ -41,7 +41,9 @@ struct PeopleCardView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let chase = person.chaseButton {
-                PeopleSendButton(button: chase, name: person.name)
+                // The 44 x 44 ivory square with the 18 pt send glyph; runs `chase_button` (WhatsApp, then `log_chase`).
+                ActionButton(button: chase, iconSize: PeopleLayout.sendGlyph,
+                             iconOnlyLabel: "Open a WhatsApp reminder to \(person.name)")
             }
         }
     }
@@ -73,34 +75,6 @@ private struct PeopleListView: View {
                 }
             }
         }
-    }
-}
-
-/// The 44 × 44 ivory square with the 18 pt send glyph. Runs the server's `chase_button` (WhatsApp, then
-/// `log_chase`) through `AppModel.run`.
-private struct PeopleSendButton: View {
-    @Environment(AppModel.self) private var model
-    let button: ACEButton
-    let name: String
-
-    var body: some View {
-        Button {
-            Task { await model.run(button) }
-        } label: {
-            SendGlyph()
-                .glyph(size: PeopleLayout.sendGlyph)
-                .foregroundStyle(ACEColor.ground)
-                .frame(width: ACEMetrics.tapTarget, height: ACEMetrics.tapTarget)
-                .background {
-                    RoundedRectangle(cornerRadius: ACEMetrics.buttonRadius, style: .continuous)
-                        .fill(ACEColor.ivory)
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(PeoplePressStyle())
-        .disabled(model.busyButtonIDs.contains(button.id))
-        .accessibilityIdentifier("button.\(button.id)")
-        .accessibilityLabel("Open a WhatsApp reminder to \(name)")
     }
 }
 

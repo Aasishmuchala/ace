@@ -60,7 +60,7 @@ struct SignInView: View {
                     .padding(.top, 44)
 
                     Button { submit() } label: { Text("Sign in").frame(maxWidth: .infinity) }
-                        .buttonStyle(ACEButtonStyle(kind: .primary, height: 48))
+                        .buttonStyle(ACEButtonStyle(kind: .primary, height: 48, sidePadding: 0))
                         .disabled(!canSubmit)
                         .padding(.top, 26)
                         .accessibilityIdentifier("signin.submit")

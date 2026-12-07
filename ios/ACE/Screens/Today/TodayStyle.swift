@@ -2,11 +2,6 @@ import SwiftUI
 
 /// Today's layout values from design/Today.dc.html that the shared tokens do not carry.
 enum TodayLayout {
-    /// The design adds each card's 1 pt border outside its padding (CSS content-box); the shared
-    /// `CardContainer` draws it inside. Added to every card padding here so content starts where the design's
-    /// does. The design pass can set this to 0 in one place if `CardContainer` changes.
-    static let cardBorderOutsidePadding: CGFloat = 1
-
     /// h1 margin-top below the header.
     static let titleTop: CGFloat = 30
     /// Subtitle margin-top below the title.
@@ -17,8 +12,7 @@ enum TodayLayout {
     static let rowsTop: CGFloat = 10
     static let rowGap: CGFloat = 10
     /// Row padding 14 14 14 16, inner gap 10, number column 40 wide, 4 between title and detail.
-    static let rowPadding = EdgeInsets(top: 14 + cardBorderOutsidePadding, leading: 16 + cardBorderOutsidePadding,
-                                       bottom: 14 + cardBorderOutsidePadding, trailing: 14 + cardBorderOutsidePadding)
+    static let rowPadding = EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 14)
     static let rowGapInner: CGFloat = 10
     static let numberWidth: CGFloat = 40
     static let titleDetailGap: CGFloat = 4
@@ -32,14 +26,13 @@ enum TodayLayout {
     /// Tiles: margin-top 14, gap 10, padding 14 16, inner gap 4.
     static let tilesTop: CGFloat = 14
     static let tileGap: CGFloat = 10
-    static let tilePadding = EdgeInsets(top: 14 + cardBorderOutsidePadding, leading: 16 + cardBorderOutsidePadding,
-                                        bottom: 14 + cardBorderOutsidePadding, trailing: 16 + cardBorderOutsidePadding)
+    static let tilePadding = EdgeInsets.vh(14, 16)
     static let tileInnerGap: CGFloat = 4
 
     /// Day changed row (a border-box button: 52 high) and the closed banner (a content-box div: 52 + 2 border).
     static let footerTop: CGFloat = 12
     static let dayChangedHeight: CGFloat = 52
-    static let bannerHeight: CGFloat = 52 + 2 * cardBorderOutsidePadding
+    static let bannerHeight: CGFloat = 52 + 2
     static let footerSidePadding: CGFloat = 16
     /// Banner: fill accent 0.14, border accent 0.6, glow `0 0 32px` accent 0.2.
     static let bannerFillAlpha = 0.14

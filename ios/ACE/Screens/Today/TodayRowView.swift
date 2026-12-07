@@ -52,10 +52,7 @@ struct TodayRowView: View {
 
     @ViewBuilder private var trailing: some View {
         if picking && !done {
-            Button(action: onKeep) {
-                // The shared style draws the frame only; hug the label with 14 pt sides, as `ActionButton` does.
-                Text("Keep").padding(.horizontal, 14)
-            }
+            Button("Keep", action: onKeep)
                 .buttonStyle(ACEButtonStyle(kind: .outline))
                 .fixedSize()
                 .disabled(keepDisabled)

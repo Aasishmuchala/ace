@@ -119,7 +119,7 @@ private struct NameSection: View {
                         .onSubmit { Task { await save() } }
                         .fieldBox()
                         .accessibilityIdentifier("settings.name")
-                    Button { Task { await save() } } label: { Text("Save").padding(.horizontal, 14) }
+                    Button { Task { await save() } } label: { Text("Save") }
                         .buttonStyle(ACEButtonStyle(kind: .outline, height: 52))
                         .fixedSize()
                         .disabled(!changed || isSaving)
@@ -216,7 +216,7 @@ private struct SignOutSection: View {
             } label: {
                 Text("Sign out").frame(maxWidth: .infinity)
             }
-            .buttonStyle(ACEButtonStyle(kind: .outline))
+            .buttonStyle(ACEButtonStyle(kind: .outline, sidePadding: 0))
             .accessibilityIdentifier("settings.signOut")
         }
     }

@@ -3,7 +3,9 @@ import SwiftUI
 
 /// The frame every screen shares: the glow background, the header, the screen's content, and the bottom nav.
 /// Padding is the design's 26 top, 22 sides, 18 bottom; the top is measured from the safe area (below the
-/// status bar), the bottom from the screen edge, never less than the home-indicator inset.
+/// status bar), the bottom from the screen edge, as in the 390 x 844 design frame: the nav's 44 pt items reach into
+/// the home-indicator inset the way a system tab bar's do. The keyboard never moves the frame (Thread lifts its
+/// composer itself).
 ///
 /// `content` gets all the height between the header and the nav (`maxHeight: .infinity`, top-aligned).
 /// The nav sits `ACEMetrics.navTopGap` (10) below the content, as in Brief and Thread where the composer
@@ -43,9 +45,10 @@ struct ScreenScaffold<Content: View>: View {
             }
             .padding(.top, ACEMetrics.screenTop)
             .padding(.horizontal, ACEMetrics.screenSide)
-            .padding(.bottom, max(ACEMetrics.screenBottom, proxy.safeAreaInsets.bottom) - proxy.safeAreaInsets.bottom)
+            .padding(.bottom, ACEMetrics.screenBottom - proxy.safeAreaInsets.bottom)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .ignoresSafeArea(.keyboard)
         .background { GlowBackground(glow: glow) }
         .foregroundStyle(ACEColor.ivory)
         .accessibilityElement(children: .contain)

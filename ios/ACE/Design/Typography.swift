@@ -135,6 +135,14 @@ struct TextStyle: Sendable {
         guard let lineHeight else { return 0 }
         return max(0, size * lineHeight - ACEFont.naturalLineHeight(family, size: size, weight: weight))
     }
+
+    /// CSS half-leading: what the line box adds above the first line and below the last, half of
+    /// `size × line-height` minus the font's natural line height (negative when the line box is tighter than the
+    /// font, as the Brief count's 0.86; 0 without a line-height).
+    var halfLeading: CGFloat {
+        guard let lineHeight else { return 0 }
+        return (size * lineHeight - ACEFont.naturalLineHeight(family, size: size, weight: weight)) / 2
+    }
 }
 
 /// Every type style used by the four design files.
@@ -212,6 +220,14 @@ extension View {
             .tracking(style.tracking)
             .lineSpacing(style.lineSpacing)
             .textCase(style.uppercase ? .uppercase : nil)
+    }
+}
+
+extension View {
+    /// Gives a text the CSS line box of its style: `halfLeading` above the first line and below the last.
+    /// `textStyle` already sets the spacing between lines; this adds the ends.
+    func cssLineBox(_ style: TextStyle) -> some View {
+        padding(.vertical, style.halfLeading)
     }
 }
 

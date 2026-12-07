@@ -56,9 +56,9 @@ struct TypeSpecimen: View {
                 }
                 HStack(spacing: 8) {
                     Button {} label: { Text("Move it").frame(maxWidth: .infinity) }
-                        .buttonStyle(ACEButtonStyle(kind: .primary))
+                        .buttonStyle(ACEButtonStyle(kind: .primary, sidePadding: 0))
                     Button {} label: { Text("Keep").frame(maxWidth: .infinity) }
-                        .buttonStyle(ACEButtonStyle(kind: .outline))
+                        .buttonStyle(ACEButtonStyle(kind: .outline, sidePadding: 0))
                 }
                 ComposerBar {}
             }

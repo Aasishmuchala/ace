@@ -93,16 +93,10 @@ struct ThreadScreen: View {
                 Task { await model.loadOlderMessages() }
             }
         }
-        .onChange(of: model.messages.last?.id) { _, _ in scrollToBottom() }
-        .onChange(of: model.isAwaitingReply) { _, _ in scrollToBottom() }
-        // The keyboard lifted the composer: follow it, and again once its animation has settled.
-        .onChange(of: lift) { _, _ in
-            scrollToBottom()
-            Task {
-                try? await Task.sleep(for: .milliseconds(350))
-                scrollToBottom()
-            }
-        }
+        .onChange(of: model.messages.last?.id) { _, _ in followNewest() }
+        .onChange(of: model.isAwaitingReply) { _, _ in followNewest() }
+        // The keyboard lifted the composer: follow it too.
+        .onChange(of: lift) { _, _ in followNewest() }
     }
 
     /// Dim shapes in the thread's rhythm while the first load runs (never a spinner on a blank screen).
@@ -122,6 +116,17 @@ struct ThreadScreen: View {
             }
         }
         .accessibilityHidden(true)
+    }
+
+    /// Scrolls to the newest message now, and once more when the layout has settled: a new bubble, the reply
+    /// after it, or the keyboard's lift can still be changing the content's height when the first scroll picks its
+    /// target, which would leave the newest line under the composer.
+    private func followNewest() {
+        scrollToBottom()
+        Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            scrollToBottom()
+        }
     }
 
     private func scrollToBottom() {
