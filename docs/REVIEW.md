@@ -302,7 +302,7 @@ Two builders closed the open findings that needed no decision from the owner. Th
 | O10 | Comment at both numbers (T37, T38) | The app's 30-second wait and the 25-second turn budget each point at the other. |
 | O11 | Closed (T37) | With `VERCEL_ENV` `production` and a store other than Supabase every route answers 500 and the dev routes 404, the cron routes included. |
 | O12 | Closed (T38) | `exactVersion: 2.55.8` in `ios/project.yml`. |
-| O13 | For T28 | Unchanged. |
+| O13 | Closed in code (T28, code part) | `env` is read from the build's signing (the provisioning profile on a device, `development` in the simulator, `production` for a store build), and the phone registers after each launch and each sign-in. Push stays off until `ACE_PUSH = YES`; delivery to his phone is still to be seen. |
 
 Seen by the T37 builder and left as they are: `runStoreContract` run twice on one user can fail about once in 336 pairs of runs (its day for daily messages can repeat; the self-test uses a fresh user each time); the `bad_request` message for an unknown operation repeats the caller's operation name; a missing Supabase setting throws a plain `Error`, so the log line says only `Error`.
 
