@@ -34,13 +34,19 @@ import { TOOLS } from './tools';
 
 /** The one method of the SDK client the assistant uses. Tests inject a mock with the same shape. */
 export interface MessagesClient {
-  messages: { create(params: MessageCreateParamsNonStreaming): Promise<ApiMessage> };
+  messages: { create(params: MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<ApiMessage> };
 }
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const MAX_TOKENS = 4000;
 /** Model calls per turn, tool rounds included. */
 export const MAX_CALLS = 5;
+/**
+ * Wall-clock time one turn may spend on model calls and tools. Without it one call can take a minute (30 seconds,
+ * then the SDK's retry) and a turn five times that, while the route is stopped at 60 seconds (`vercel.json`) and the
+ * app stops waiting at 30 (`LiveAPI`): the failure reply and the usage would never be stored. Keep it below both.
+ */
+export const TURN_BUDGET_MS = 25_000;
 /** Stored messages replayed as plain text before the state. */
 export const HISTORY = 12;
 /** Fixed line stored when the model declines (`stop_reason: "refusal"`). */
@@ -225,6 +231,27 @@ export interface LiveAssistantOptions {
   desk?: (store: Store) => DeskReader;
   /** Default: `ACE_MODEL`, else `claude-opus-5-5`. */
   model?: string;
+  /** Default: `TURN_BUDGET_MS`. Tests pass a short one. */
+  turnBudgetMs?: number;
+}
+
+/** Thrown inside a turn when its time is up; stored as `usage.error`. */
+class TurnTimeout extends Error {
+  constructor() {
+    super('The turn ran out of time.');
+    this.name = 'TurnTimeout';
+  }
+}
+
+/** Settles as `work` does, or rejects the moment the turn's time is up, also when `work` ignores the signal. */
+function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new TurnTimeout());
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    // a late answer or a late failure of `work` lands here and is dropped
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
 }
 
 function defaultClient(): MessagesClient {
@@ -268,6 +295,11 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
       const { messages: history } = await store.listMessages(userId, { before: now.toISOString(), limit: HISTORY });
       const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: now.toISOString() });
 
+      // One clock for the whole turn: when it runs out the pending model call is dropped and nothing further runs.
+      const clock = new AbortController();
+      const timer = setTimeout(() => clock.abort(), opts.turnBudgetMs ?? TURN_BUDGET_MS);
+      const signal = clock.signal;
+
       const runTurn = async (): Promise<Block[]> => {
         await domain.ensureRollover(userId, now);
         const [items, people, state] = await Promise.all([
@@ -289,7 +321,9 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
         const env: ToolEnv = { store, domain, userId, now, desk: deskOf(store), deskTurn: { calls: 0, source: null } };
 
         for (let call = 0; call < MAX_CALLS; call++) {
-          const res = await client.messages.create(requestFor(model, messages));
+          if (signal.aborted) throw new TurnTimeout();
+          // The signal makes the SDK drop the request without its retry.
+          const res = await within(client.messages.create(requestFor(model, messages), { signal }), signal);
           usage.calls += 1;
           usage.model = res.model ?? model;
           usage.stop = res.stop_reason;
@@ -310,7 +344,9 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
             messages.push({ role: 'assistant', content });
             const results: ToolResultBlockParam[] = [];
             for (const c of calls) {
-              const out = await runTool(env, c.name, c.input);
+              // out of time: no further tool writes for a turn that will answer with the failure reply
+              if (signal.aborted) throw new TurnTimeout();
+              const out = await within(runTool(env, c.name, c.input), signal);
               usage.tools.push({ name: c.name, ok: out.ok && !out.isError });
               results.push(
                 out.ok
@@ -344,9 +380,12 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
       try {
         blocks = await runTurn();
       } catch (e) {
-        usage.error = errorTag(e);
+        // the SDK reports its dropped request as an abort; the cause is the clock
+        usage.error = signal.aborted ? 'TurnTimeout' : errorTag(e);
         console.error(`assistant: model call failed (${usage.error})`);
         blocks = failureBlocks();
+      } finally {
+        clearTimeout(timer);
       }
 
       usage.ms = Date.now() - started;
