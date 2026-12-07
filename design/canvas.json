@@ -1,0 +1,18 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-07T12:00:00Z" },
+  "title": "CEO Day — app design",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": { "x": 0, "y": 0, "w": 390, "h": 844, "title": "Brief", "radius": 44, "is_interactive": true },
+    "Thread.dc.html": { "x": 470, "y": 0, "w": 390, "h": 844, "title": "Thread", "radius": 44, "is_interactive": true },
+    "Today.dc.html": { "x": 940, "y": 0, "w": 390, "h": 844, "title": "Today", "radius": 44, "is_interactive": true },
+    "People.dc.html": { "x": 1410, "y": 0, "w": 390, "h": 844, "title": "People", "radius": 44, "is_interactive": true }
+  },
+  "order": ["Main.dc.html", "Thread.dc.html", "Today.dc.html", "People.dc.html"],
+  "notes": {
+    "title": { "x": 0, "y": -320, "text": "ACE · a CEO's day in one thread", "kind": "title1", "maxW": 1800 }
+  },
+  "designSystems": []
+}

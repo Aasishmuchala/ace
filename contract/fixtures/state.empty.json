@@ -1,0 +1,69 @@
+{
+  "now": "2026-12-07T02:30:00.000Z",
+  "today": "2026-12-07",
+  "header": {
+    "date_label": "Mon · 7 Dec",
+    "time_label": "Mon · 08:00"
+  },
+  "brief": {
+    "greeting": "Good morning",
+    "count": 0,
+    "count_caption": "need you\ntoday",
+    "summary": "Nothing waits on you.",
+    "day": {
+      "calendar_known": false,
+      "free_minutes": 720,
+      "free_label": "12 h",
+      "segments": [
+        {
+          "minutes": 720,
+          "free": true
+        }
+      ],
+      "tick_labels": [
+        "8",
+        "12",
+        "4",
+        "8"
+      ],
+      "needed_minutes": 0,
+      "line_accent": "",
+      "line_rest": "Nothing set for today.",
+      "buttons": []
+    },
+    "choices": [],
+    "close": null,
+    "rows": []
+  },
+  "today_screen": {
+    "title": "Three things.",
+    "subtitle": "The rest is handed off.",
+    "progress_label": "0 of 0 done",
+    "items": [],
+    "all_done": false,
+    "closed_label": "All three done. The day is closed.",
+    "tiles": {
+      "decisions": {
+        "count": 0,
+        "note": "None waiting",
+        "note_accent": false
+      },
+      "chase": {
+        "count": 0,
+        "note": "Nothing due",
+        "note_accent": false
+      }
+    },
+    "can_day_change": false
+  },
+  "people_screen": {
+    "title": "Who owes what.",
+    "owed_to_you": 0,
+    "you_owe": 0,
+    "people": []
+  },
+  "later_count": 0,
+  "profile": {
+    "display_name": ""
+  }
+}

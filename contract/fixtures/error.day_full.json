@@ -1,0 +1,28 @@
+{
+  "error": {
+    "code": "day_full",
+    "message": "Today already has three.",
+    "details": {
+      "day_items": [
+        {
+          "item_id": "item-final-cut",
+          "title": "Approve the final cut",
+          "short_title": "Final cut",
+          "done": false
+        },
+        {
+          "item_id": "item-client-contract",
+          "title": "Sign the client contract",
+          "short_title": "Client contract",
+          "done": false
+        },
+        {
+          "item_id": "item-bank-call",
+          "title": "Bank call about the loan",
+          "short_title": "Bank call",
+          "done": false
+        }
+      ]
+    }
+  }
+}

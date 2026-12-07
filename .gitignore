@@ -1,0 +1,10 @@
+node_modules
+.next
+.env*
+.vercel
+.secrets
+ios/*.xcodeproj
+ios/Config/Local.xcconfig
+DerivedData
+ios/screenshots
+.worktrees

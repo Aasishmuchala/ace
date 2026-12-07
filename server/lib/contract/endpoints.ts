@@ -1,0 +1,131 @@
+import { z } from 'zod';
+import { Day, Id, IsoTime } from './primitives';
+import { OpCall } from './ops';
+import { DayItemSchema } from './errors';
+import { ItemShape } from './primitives';
+import { Message, State } from './shapes';
+
+/* GET /api/health */
+export const HealthResponse = z.object({
+  ok: z.literal(true),
+  store: z.enum(['memory', 'supabase']),
+  assistant: z.enum(['stub', 'live']),
+  version: z.string(),
+  db_ms: z.number().optional(), // only with ?deep=1
+});
+export type HealthResponse = z.infer<typeof HealthResponse>;
+
+/* GET /api/state */
+export const StateResponse = State;
+
+/* POST /api/action */
+export const ActionRequest = OpCall;
+export type ActionRequest = z.infer<typeof ActionRequest>;
+
+/** Per-operation result bodies. Keys are present only for the operations that produce them. */
+export const ActionResult = z
+  .object({
+    item: ItemShape.optional(),
+    placed: z.boolean().optional(),
+    day_full: z.boolean().optional(),
+    day_items: z.array(DayItemSchema).optional(),
+    overflow: z.array(Id).optional(), // day_changed: ids sent to Later
+    person: z.object({ id: Id, name: z.string() }).optional(),
+  })
+  .loose();
+export type ActionResult = z.infer<typeof ActionResult>;
+
+export const ActionResponse = z.object({ ok: z.literal(true), result: ActionResult, state: State });
+export type ActionResponse = z.infer<typeof ActionResponse>;
+
+/* POST /api/assistant */
+export const AssistantRequest = z.object({ text: z.string().min(1).max(4000) });
+export const AssistantResponse = z.object({
+  user_message: Message,
+  assistant_message: Message,
+  state: State,
+});
+export type AssistantResponse = z.infer<typeof AssistantResponse>;
+
+/* GET /api/messages?before=<ISO>&limit=30 */
+export const MessagesQuery = z.object({
+  before: IsoTime.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+});
+export const MessagesResponse = z.object({ messages: z.array(Message), has_more: z.boolean() });
+export type MessagesResponse = z.infer<typeof MessagesResponse>;
+
+/* PUT /api/calendar */
+export const CalendarRequest = z.object({
+  days: z.array(
+    z.object({
+      day: Day,
+      blocks: z.array(
+        z
+          .object({
+            start_min: z.number().int().min(0).max(1440),
+            end_min: z.number().int().min(0).max(1440),
+          })
+          .refine((b) => b.end_min > b.start_min, { message: 'end after start' }),
+      ),
+    }),
+  ),
+});
+export type CalendarRequest = z.infer<typeof CalendarRequest>;
+export const CalendarResponse = z.object({ ok: z.literal(true), state: State });
+
+/* POST and DELETE /api/devices */
+export const DeviceRequest = z.object({
+  apns_token: z.string().min(1),
+  env: z.enum(['development', 'production']),
+});
+export const OkResponse = z.object({ ok: z.literal(true) });
+
+/* Connector keys */
+export const ConnectorTokenRequest = z.object({ label: z.string().min(1).max(60) });
+export const ConnectorTokenResponse = z.object({
+  id: Id,
+  token: z.string().regex(/^ace_[A-Za-z0-9_-]{43}$/),
+});
+export const ConnectorTokenList = z.array(
+  z.object({
+    id: Id,
+    label: z.string().nullable(),
+    created_at: IsoTime,
+    last_used_at: IsoTime.nullable(),
+    revoked_at: IsoTime.nullable(),
+  }),
+);
+
+/* GET /api/cron/brief and /api/cron/close */
+export const CronResponse = z.object({ ok: z.literal(true), sent: z.number().int().min(0) });
+
+/* POST /api/ops/selftest: a free-form JSON report (shape fixed by T19) */
+export const SelftestResponse = z.record(z.string(), z.unknown());
+
+/* POST /api/dev/reset (memory mode only) */
+export const DevResetRequest = z.object({ seed: z.enum(['design', 'empty']) });
+
+/* Desk endpoints (4.4, 4.12) */
+export const DeskConnectRequest = z.object({ code: z.string().min(1).max(600) });
+export const DeskConnectResponse = z.object({ ok: z.literal(true), state: State });
+export const DeskInfoResponse = z.object({
+  connected: z.boolean(),
+  status: z.enum(['ok', 'key_off']).nullable(),
+  desk_name: z.string().nullable(),
+  host: z.string().nullable(),
+  key_prefix: z.string().nullable(),
+  connected_at: IsoTime.nullable(),
+  last_ok_at: IsoTime.nullable(),
+});
+export type DeskInfoResponse = z.infer<typeof DeskInfoResponse>;
+export const DeskRefreshResponse = z.object({ ok: z.literal(true), state: State });
+export const DeskDeleteResponse = z.object({ ok: z.literal(true), state: State });
+export const DevDeskRequest = z.object({
+  mode: z.enum(['ok', 'late', 'key_off', 'busy', 'down']).optional(),
+});
+export const DevDeskResponse = z.object({
+  ok: z.literal(true),
+  mode: z.enum(['ok', 'late', 'key_off', 'busy', 'down']),
+  calls: z.number().int().min(0),
+});
