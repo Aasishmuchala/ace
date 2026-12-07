@@ -17,11 +17,12 @@ const GSTIN = /(?<![A-Za-z0-9])\d{2}[A-Za-z]{5}\d{4}[A-Za-z][A-Za-z0-9][Zz][A-Za
 /** PAN: 5 letters, 4 digits, a letter. A whole token. */
 const PAN = /(?<![A-Za-z0-9])[A-Za-z]{5}\d{4}[A-Za-z](?![A-Za-z0-9])/g;
 /**
- * A phone: an optional `+`, then 10 to 15 digits with at most one space, dash, dot or bracket between two digits
- * (a bracket may sit next to a space or a dash: `+91 (98450) 00000`). The run must not go on into more digits, so
- * dates, amounts with commas, short numbers and codes like TULA-0042 are left alone.
+ * A phone, or anything that may hold one: an optional `+`, then a whole run of 10 or more digits with at most one
+ * space, dash, dot or bracket between two digits (a bracket may sit next to a space or a dash: `+91 (98450) 00000`).
+ * Longer runs are masked too (`560001 9845012345`): over-masking is the safe side. Dates, amounts with commas,
+ * short numbers and codes like TULA-0042 are left alone.
  */
-const PHONE = /(?<!\d[ .()-]{0,2})(?<![\d+])\+?\(?\d(?:[ .-]?[()]?[ .-]?\d){9,14}(?![ .()-]{0,2}\d)/g;
+const PHONE = /(?<!\d[ .()-]{0,2})(?<![\d+])\+?\(?\d(?:[ .-]?[()]?[ .-]?\d){9,}(?![ .()-]{0,2}\d)/g;
 
 /** A date inside a run of digits (`2026-12-07 10:30` is ten digits): such a run is a date and time, not a phone. */
 const DATE_IN_RUN = /(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|[12]\d|3[01])[-.](?:0[1-9]|1[0-2])[-.](?:19|20)\d{2}/;
@@ -35,12 +36,19 @@ export function mask(s: string): string {
     .replace(PHONE, (run) => (DATE_IN_RUN.test(run) ? run : '[phone]'));
 }
 
+/**
+ * Text longer than this is cut before masking, so the patterns never run over a long note (the email pattern
+ * rescans a long run of letters from every start). Masking still comes before the 120-character clip, so a
+ * contact that straddles character 120 is masked, not cut in half.
+ */
+const MASK_INPUT_MAX = 2_000;
+
 /** One line, masked, at most 120 characters. */
 export function line(s: string): string;
 export function line(s: string | null | undefined): string | null;
 export function line(s: string | null | undefined): string | null {
   if (s === null || s === undefined) return null;
-  return clip(mask(s.replace(/\s+/g, ' ').trim()), MAX_TEXT);
+  return clip(mask(s.replace(/\s+/g, ' ').trim().slice(0, MASK_INPUT_MAX).trimEnd()), MAX_TEXT);
 }
 
 const cap = <T>(list: readonly T[]): T[] => list.slice(0, MODEL_LIST_MAX);

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { deskCard, digestForModel, mask, MODEL_LIST_MAX, overviewForModel, projectForModel, toDigest } from '../../lib/desk';
+import { line } from '../../lib/desk/model';
 
 const fx = (name: string): any => JSON.parse(readFileSync(new URL(`../../lib/desk/fixtures/${name}`, import.meta.url), 'utf8'));
 
@@ -17,6 +18,10 @@ describe('mask', () => {
       ['984.500.0000', '[phone]'],
       ['+44 20 7946 0958 office', '[phone] office'],
       ['123456789012345', '[phone]'],
+      ['1234567890123456', '[phone]'],
+      ['Bengaluru 560001 9845012345', 'Bengaluru [phone]'],
+      ['9845012345 9845054321', '[phone]'],
+      ['call 9845012345 or 9845054321', 'call [phone] or [phone]'],
       ['GSTIN 29ABCDE1234F1Z5 on file', 'GSTIN [tax id] on file'],
       ['PAN ABCDE1234F', 'PAN [tax id]'],
       ['pan abcde1234f', 'pan [tax id]'],
@@ -28,7 +33,7 @@ describe('mask', () => {
     for (const s of [
       '2026-12-07', '07/12/2026', '12,50,000', '₹ 4500000', '1250000.50', 'TULA-0042', 'STH-26-015', 'Round 2 of 3',
       'Due 2026-12-07 10:30', 'Invoice 4 of 12, 360000', '12 views, 8 done', 'Pay ₹ 12,50,000 by 2026-12-31',
-      '123456789', '1234567890123456', 'ABCDE1234FG', 'XABCDE1234F', '29ABCDE1234F1Z5X', 'Tower 4, flat 1203',
+      '123456789', '2026-12-07 2026-12-14', 'ABCDE1234FG', 'XABCDE1234F', '29ABCDE1234F1Z5X', 'Tower 4, flat 1203',
     ]) {
       expect(mask(s), s).toBe(s);
     }
@@ -37,6 +42,27 @@ describe('mask', () => {
   it('one string with an email, a phone and an amount', () => {
     expect(mask('Send ₹ 12,50,000 invoice to priya@banyan.example or call +91 98450 00000 before 2026-12-09'))
       .toBe('Send ₹ 12,50,000 invoice to [email] or call [phone] before 2026-12-09');
+  });
+});
+
+describe('line', () => {
+  it('a 200,000-letter note with no @ comes back well under a second', () => {
+    const t = performance.now();
+    const out = line('a'.repeat(200_000));
+    expect(performance.now() - t).toBeLessThan(250);
+    expect(out).toBe(`${'a'.repeat(119)}…`);
+  });
+  it('a long run of digits and separators is just as quick', () => {
+    const t = performance.now();
+    expect(line('9 '.repeat(100_000))).toBe('[phone]');
+    expect(line(`${'a.'.repeat(100_000)}@x`).length).toBe(120);
+    expect(performance.now() - t).toBeLessThan(250);
+  });
+  it('masks before the clip: a contact across character 120 is masked, not cut', () => {
+    const out = line(`${'x'.repeat(110)} priya@banyan.example and +91 98450 00000 ${'y'.repeat(3000)}`);
+    expect(out).toBe(`${'x'.repeat(110)} [email] …`);
+    expect(out).not.toContain('priya');
+    expect(out).not.toContain('@');
   });
 });
 
