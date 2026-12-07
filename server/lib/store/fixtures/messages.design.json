@@ -1,0 +1,117 @@
+[
+  {
+    "id": "msg-thread-01",
+    "role": "user",
+    "origin": "chat",
+    "created_at": "2026-12-06T10:00:00.000Z",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "Arun sends the render farm quote by Thursday."
+      }
+    ]
+  },
+  {
+    "id": "msg-thread-02",
+    "role": "assistant",
+    "origin": "chat",
+    "created_at": "2026-12-06T10:00:04.000Z",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "Filed. I'll raise it Thursday."
+      }
+    ]
+  },
+  {
+    "id": "msg-thread-03",
+    "role": "user",
+    "origin": "chat",
+    "created_at": "2026-12-06T10:05:00.000Z",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "Add the investor deck and the site visit to today."
+      }
+    ]
+  },
+  {
+    "id": "msg-thread-04",
+    "role": "assistant",
+    "origin": "chat",
+    "created_at": "2026-12-06T10:05:06.000Z",
+    "blocks": [
+      {
+        "type": "headline",
+        "text": "That makes five.\nYou finish three."
+      },
+      {
+        "type": "text",
+        "text": "Which two move to tomorrow?"
+      },
+      {
+        "type": "buttons",
+        "buttons": [
+          {
+            "id": "reply:bank-call",
+            "label": "Bank call",
+            "style": "outline",
+            "icon": null,
+            "action": {
+              "type": "reply",
+              "text": "Move the bank call to tomorrow"
+            }
+          },
+          {
+            "id": "reply:site-visit",
+            "label": "Site visit",
+            "style": "outline",
+            "icon": null,
+            "action": {
+              "type": "reply",
+              "text": "Move the site visit to tomorrow"
+            }
+          },
+          {
+            "id": "reply:you-pick",
+            "label": "You pick",
+            "style": "primary",
+            "icon": null,
+            "action": {
+              "type": "reply",
+              "text": "You pick"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "msg-thread-05",
+    "role": "user",
+    "origin": "chat",
+    "created_at": "2026-12-06T10:10:00.000Z",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "What does Ravi owe me?"
+      }
+    ]
+  },
+  {
+    "id": "msg-thread-06",
+    "role": "assistant",
+    "origin": "chat",
+    "created_at": "2026-12-06T10:10:05.000Z",
+    "blocks": [
+      {
+        "type": "text",
+        "text": "Two things. Client invoice, ==today==. Site photos, Thursday."
+      },
+      {
+        "type": "source",
+        "text": "Your messages · 3 and 5 Dec"
+      }
+    ]
+  }
+]

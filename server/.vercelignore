@@ -1,0 +1,4 @@
+# Tests read fixtures from ../contract, which is not uploaded; they are not part of the deployed server.
+test
+vitest.config.ts
+tsconfig.tsbuildinfo

@@ -1,5 +1,7 @@
 import type { Message } from '../contract';
-import messagesDesign from '../../../contract/fixtures/messages.design.json';
+// A copy of contract/fixtures/messages.design.json kept inside server/, so the server builds on its own
+// (scripts/sync-fixtures.sh refreshes it; test/store/fixture-copy.test.ts fails if the two differ).
+import messagesDesign from './fixtures/messages.design.json';
 import type { MemoryStore } from './memory';
 import type { ItemRow, Store } from './types';
 
