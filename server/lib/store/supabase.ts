@@ -3,9 +3,11 @@ import { DeskDigest } from '../contract/desk';
 import { DEFAULT_SETTINGS } from './memory';
 import {
   ConstraintError,
+  StoreError,
   type CalendarBlock,
   type ConnectorToken,
   type DeskConnection,
+  type DeskGate,
   type DeskHandled,
   type DeskPatch,
   type Device,
@@ -50,23 +52,23 @@ const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID.test(v
 
 /** A method without a user id never runs. */
 function uid(userId: string, method: string): string {
-  if (typeof userId !== 'string' || userId.trim() === '') throw new Error(`store.${method}: no user id`);
+  if (typeof userId !== 'string' || userId.trim() === '') throw new StoreError(`store.${method}: no user id`, method);
   return userId;
 }
 
 /**
  * Turns a database error into the store's errors. By SQLSTATE: 23505 (unique), 23514 (check),
  * 23503 (foreign key) and 22P02 (text that is not a uuid) are an illegal write: `ConstraintError`.
- * Anything else is a plain Error naming the method and the code. The message never carries row data
+ * Anything else is a `StoreError` naming the method and the code. The message never carries row data
  * (Postgres puts that in `details`, which is ignored), the key or the URL.
  */
-export function dbError(method: string, error: DbError): Error {
-  const code = error.code ?? 'unknown';
+export function dbError(method: string, error: DbError): StoreError {
+  const code = /^[A-Za-z0-9]{1,10}$/.test(error.code ?? '') ? (error.code as string) : 'unknown';
   const name = /"([a-z0-9_]+)"/.exec(error.message ?? '')?.[1];
   if (code === '23505' || code === '23514' || code === '23503' || code === '22P02') {
-    return new ConstraintError(`store.${method}: ${code}${name ? ` ${name}` : ''}`);
+    return new ConstraintError(`store.${method}: ${code}${name ? ` ${name}` : ''}`, method, code);
   }
-  return new Error(`store.${method}: database error ${code}`);
+  return new StoreError(`store.${method}: database error ${code}`, method, code);
 }
 
 /** The constraint name a 23505 names, or null for any other error. */
@@ -341,6 +343,14 @@ export function createSupabaseStore(): Store {
       return true;
     },
 
+    async countMessages(userId, opts) {
+      uid(userId, 'countMessages');
+      const res = await db().from('messages').select('id', { count: 'exact', head: true }).eq('user_id', userId)
+        .eq('role', opts.role).eq('origin', opts.origin).gte('created_at', opts.from).lt('created_at', opts.to);
+      if (res.error) throw dbError('countMessages', res.error);
+      return res.count ?? 0;
+    },
+
     // ---- calendar ----
     async replaceCalendarDay(userId, day, blocks: CalendarBlock[], syncedAt) {
       uid(userId, 'replaceCalendarDay');
@@ -497,6 +507,20 @@ export function createSupabaseStore(): Store {
         throw dbError('putHandled', res.error);
       }
       return true;
+    },
+    async getDeskGate(userId) {
+      uid(userId, 'getDeskGate');
+      const res = await db().from('desk_gate').select('refused_at,busy_until').eq('user_id', userId).maybeSingle();
+      const row = ok('getDeskGate', res) as Row | null;
+      if (!row) return { refused_at: [], busy_until: null };
+      const refused = Array.isArray(row.refused_at) ? (row.refused_at as unknown[]) : [];
+      return { refused_at: refused.map((t) => tsReq(t)), busy_until: ts(row.busy_until) };
+    },
+    async putDeskGate(userId, gate: DeskGate) {
+      uid(userId, 'putDeskGate');
+      const res = await db().from('desk_gate')
+        .upsert({ user_id: userId, refused_at: gate.refused_at, busy_until: gate.busy_until }, { onConflict: 'user_id' });
+      if (res.error) throw dbError('putDeskGate', res.error);
     },
   };
   return store;

@@ -16,6 +16,10 @@ export const POST = handle(async (req: Request) => {
   const now = nowFor(req);
   const body = await readBody(req, Body);
   const out = await getDomain().runOp(userId, body.op, body.args ?? {}, { now, actor: 'app' });
-  if (!out.ok) throw new ApiError(out.code, out.message, out.details);
+  if (!out.ok) {
+    // a store failure goes to handle(), which logs it and answers the fixed server_error
+    if (out.cause !== undefined) throw out.cause;
+    throw new ApiError(out.code, out.message, out.details);
+  }
   return json({ ok: true, result: out.result, state: await getState(getStore(), userId, now) });
 });

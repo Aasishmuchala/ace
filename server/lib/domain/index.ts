@@ -1,6 +1,5 @@
-import { OpCall, type ErrorCode } from '../contract';
+import { OpCall, plainIssueMessage, type ErrorCode } from '../contract';
 import type { Store } from '../store/types';
-import { ConstraintError } from '../store/types';
 import { applyOp, OpError, type Actor, type OpContext, type OpResult } from './ops';
 import { ensureRollover as rollover } from './rollover';
 
@@ -10,14 +9,21 @@ export { istDay, addDays } from './rollover';
 
 export type RunOpOutcome =
   | { ok: true; result: OpResult }
-  | { ok: false; code: ErrorCode; message: string; details: Record<string, unknown> };
+  | {
+      ok: false;
+      code: ErrorCode;
+      message: string;
+      details: Record<string, unknown>;
+      /** Set only for `server_error`: what failed, for the route to log. Never sent to the app, the connector or the model. */
+      cause?: unknown;
+    };
 
 export interface Domain {
   runOp(userId: string, op: string, args: unknown, ctx: OpContext): Promise<RunOpOutcome>;
   ensureRollover(userId: string, now: Date): Promise<void>;
 }
 
-const fail = (code: ErrorCode, message: string, details: Record<string, unknown> = {}): RunOpOutcome => ({
+const fail = (code: ErrorCode, message: string, details: Record<string, unknown> = {}): RunOpOutcome & { ok: false } => ({
   ok: false,
   code,
   message,
@@ -50,7 +56,7 @@ export function createDomain(store: Store): Domain {
           const missing = !unknownOp && issues.some((i) => i.path[0] === 'args' && i.path.length === 2 && given[String(i.path[1])] === undefined);
           return fail(
             unknownOp ? 'bad_request' : missing ? 'missing_field' : 'bad_request',
-            unknownOp ? `Unknown operation "${op}".` : 'The request is not valid.',
+            unknownOp ? `Unknown operation "${op}".` : missing ? 'The request is not valid.' : plainIssueMessage(issues, 'The request is not valid.'),
             { issues: issues.map((i) => ({ path: i.path.join('.'), message: i.message })) },
           );
         }
@@ -59,8 +65,8 @@ export function createDomain(store: Store): Domain {
           return { ok: true, result: await applyOp(store, userId, parsed.data, ctx) };
         } catch (e) {
           if (e instanceof OpError) return fail(e.code, e.message, e.details);
-          if (e instanceof ConstraintError) return fail('server_error', e.message);
-          return fail('server_error', e instanceof Error ? e.message : 'Something went wrong.');
+          // a store failure: the fixed sentence for every caller; its text stays on the server
+          return { ...fail('server_error', 'Something went wrong.'), cause: e };
         }
       }),
   };

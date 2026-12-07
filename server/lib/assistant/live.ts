@@ -14,6 +14,7 @@ import {
   DayChangedArgs,
   FindItemsToolArgs,
   HandOffArgs,
+  Id,
   ScheduleItemToolArgs,
   SetPersonPhoneArgs,
   UpdateItemArgs,
@@ -23,7 +24,7 @@ import type { Domain } from '../domain';
 import { getDomain } from '../domain/instance';
 import { getState } from '../domain/state';
 import { deskReader, type DeskReader } from '../desk';
-import { toMessage } from '../http';
+import { logToolFailure, toMessage } from '../http';
 import { istDay } from '../rules';
 import { getStore } from '../store';
 import type { Store } from '../store/types';
@@ -45,6 +46,8 @@ export const MAX_CALLS = 5;
  * Wall-clock time one turn may spend on model calls and tools. Without it one call can take a minute (30 seconds,
  * then the SDK's retry) and a turn five times that, while the route is stopped at 60 seconds (`vercel.json`) and the
  * app stops waiting at 30 (`LiveAPI`): the failure reply and the usage would never be stored. Keep it below both.
+ * The app's 30 seconds is in `ios/ACEKit/Sources/ACEKit/LiveAPI.swift`; the two numbers move together, in one
+ * change: this budget stays under the app's wait and under the route's 60 seconds.
  */
 export const TURN_BUDGET_MS = 25_000;
 /** Stored messages replayed as plain text before the state. */
@@ -96,8 +99,9 @@ export const MAX_DESK_CALLS = 4;
 const ARGS = {
   add_item: AddItemArgs.strict(),
   update_item: UpdateItemArgs.strict(),
-  schedule_item: ScheduleItemToolArgs.strict(),
-  close_item: CloseItemToolArgs.strict(),
+  // the item id gets the limit of 4.3's Id here, in the handler; the tool's input_schema is left as it is
+  schedule_item: ScheduleItemToolArgs.extend({ item_id: Id }).strict(),
+  close_item: CloseItemToolArgs.extend({ item_id: Id }).strict(),
   hand_off: HandOffArgs.strict(),
   day_changed: DayChangedArgs.strict(),
   set_person_phone: SetPersonPhoneArgs.strict(),
@@ -108,6 +112,8 @@ const ARGS = {
 
 async function runOp(env: ToolEnv, op: string, args: unknown): Promise<ToolOutcome> {
   const out = await env.domain.runOp(env.userId, op, args, { now: env.now, actor: 'assistant' });
+  // a store failure: thrown to `runTool`, which logs it and answers the fixed sentence
+  if (!out.ok && out.cause !== undefined) throw out.cause;
   return out.ok ? { ok: true, result: out.result } : { ok: false, error: out.code, message: out.message, details: out.details };
 }
 
@@ -215,8 +221,9 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
   if (!handler) return { ok: false, error: 'unknown_tool', message: `There is no tool named "${name}".` };
   try {
     return await handler(env, input);
-  } catch {
-    return { ok: false, error: 'server_error', message: 'The tool failed.' };
+  } catch (e) {
+    logToolFailure('assistant', name, e);
+    return { ok: false, error: 'server_error', message: 'Something went wrong.' };
   }
 }
 

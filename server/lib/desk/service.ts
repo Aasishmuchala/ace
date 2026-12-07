@@ -3,7 +3,7 @@ import type { AddItemArgs } from '../contract/ops';
 import type { z } from 'zod';
 import { storeMode } from '../http';
 import { istDay, normalizePhone } from '../rules';
-import type { DeskConnection, Store } from '../store/types';
+import type { DeskConnection, DeskGate, Store } from '../store/types';
 import { ageLabel, deskCard } from './card';
 import { liveDesk, isDeskPath, DESK_STATE_TIMEOUT_MS, type DeskClient } from './client';
 import { deskAllowedHosts, parseConnectCode } from './connect';
@@ -11,9 +11,15 @@ import { loadDeskSecret, openKey, sealKey } from './crypto';
 import { toDigest } from './digest';
 import { DeskError, type DeskErrorCode } from './errors';
 import { fakeDesk } from './fake';
-import { digestForModel, line, overviewForModel, projectForModel, type OverviewForModel, type ProjectForModel } from './model';
+import { digestForModel, line, MODEL_LIST_MAX, overviewForModel, projectForModel, type OverviewForModel, type ProjectForModel } from './model';
 import { parseClients, parseOverview, parseProjects, parseRoot, type DeskProjects } from './shape';
 import { clip, findSuggestion } from './suggest';
+
+/** Refused connects one user may make inside the window before connect stops calling the desk. */
+export const CONNECT_REFUSALS = 5;
+export const CONNECT_WINDOW_MS = 10 * 60_000;
+/** The wait kept after a 429 during connect that carried no wait of its own. */
+const CONNECT_BUSY_DEFAULT_S = 600;
 
 /*
  * The desk service (4.12): connect, refresh, the state-read refresh, disconnect, status, the two suggestion
@@ -141,11 +147,24 @@ export async function connectDesk(store: Store, userId: string, code: string, no
   const { address, key } = parseConnectCode(code, env.allowedHosts);
   const secret = env.secret();
 
+  // The gate: the desk locks an address out after 30 refused keys in 10 minutes, so ACE stops long before.
+  const gate = recentGate(await store.getDeskGate(userId), now);
+  const shut = gateWait(gate, now);
+  if (shut > 0) throw new DeskError('desk_busy', shut);
+
   let root: unknown;
   try {
     root = await env.client({ address, key }).get('');
   } catch (e) {
-    if (e instanceof DeskError && (e.code === 'desk_key_off' || e.code === 'desk_busy')) throw new DeskError(e.code, e.retryInS);
+    if (e instanceof DeskError && e.code === 'desk_key_off') {
+      await store.putDeskGate(userId, { ...gate, refused_at: [...gate.refused_at, now.toISOString()] });
+      throw new DeskError('desk_key_off');
+    }
+    if (e instanceof DeskError && e.code === 'desk_busy') {
+      const s = e.retryInS ?? CONNECT_BUSY_DEFAULT_S;
+      await store.putDeskGate(userId, { ...gate, busy_until: secondsAfter(now, s) });
+      throw new DeskError('desk_busy', s);
+    }
     throw new DeskError('desk_unreachable');
   }
   parseRoot(root); // version 1, or desk_unreachable
@@ -164,11 +183,33 @@ export async function connectDesk(store: Store, userId: string, code: string, no
     digest: null,
     digest_at: null,
   });
+  // a key the desk took clears the user's refusals and any wait
+  if (gate.refused_at.length > 0 || gate.busy_until !== null) await store.putDeskGate(userId, { refused_at: [], busy_until: null });
   try {
     await refreshDigest(store, env, userId, conn, now);
   } catch {
     // connected; the card says the desk did not answer yet, and the next state read tries again
   }
+}
+
+/** The gate with only the refusals inside the window (either direction of `now`) and a wait still in force. */
+function recentGate(gate: DeskGate, now: Date): DeskGate {
+  const t = now.getTime();
+  const refused_at = gate.refused_at.filter((at) => Math.abs(t - Date.parse(at)) < CONNECT_WINDOW_MS).sort().slice(-CONNECT_REFUSALS * 2);
+  const until = ms(gate.busy_until);
+  return { refused_at, busy_until: until !== null && until > t ? gate.busy_until : null };
+}
+
+/** Seconds until a connect may call the desk again, or 0: a 429's wait, or until fewer than 5 refusals stay inside the window. */
+function gateWait(gate: DeskGate, now: Date): number {
+  const t = now.getTime();
+  let until = ms(gate.busy_until) ?? 0;
+  if (gate.refused_at.length >= CONNECT_REFUSALS) {
+    // the refusal whose leaving the window brings the count under the limit
+    const key = gate.refused_at[gate.refused_at.length - CONNECT_REFUSALS] as string;
+    until = Math.max(until, Date.parse(key) + CONNECT_WINDOW_MS);
+  }
+  return until > t ? Math.ceil((until - t) / 1000) : 0;
 }
 
 /**
@@ -300,7 +341,8 @@ export async function acceptSuggestion(
       contact = null; // the item is still made, with the client's name and no phone
     }
     const contactName = contact?.name.replace(/\s+/g, ' ').trim() ?? '';
-    const person = contactName !== '' ? contactName : target.client_name;
+    // a person's name is at most 80 characters (4.3), whatever the desk holds
+    const person = clip(contactName !== '' ? contactName : target.client_name, 80);
     itemId = await addItem({
       kind: 'chase',
       title: clip(`${target.deliverable_kind} reply`, 140),
@@ -407,7 +449,7 @@ export function deskReader(store: Store, env?: DeskEnv): DeskReader {
       }
       const notFound = () => ({
         error: 'not_found' as const,
-        projects: list.slice(0, 30).map((p) => ({ code: line(p.code), name: line(p.name) })),
+        projects: list.slice(0, MODEL_LIST_MAX).map((p) => ({ code: line(p.code), name: line(p.name) })),
       });
 
       const q = typeof query === 'string' ? query.replace(/\s+/g, ' ').trim().toLowerCase() : '';
@@ -418,7 +460,7 @@ export function deskReader(store: Store, env?: DeskEnv): DeskReader {
       if (matches.length > 1) {
         return {
           error: 'ambiguous',
-          matches: matches.slice(0, 30).map((p) => ({ code: line(p.code), name: line(p.name), client_name: line(p.client_name) })),
+          matches: matches.slice(0, MODEL_LIST_MAX).map((p) => ({ code: line(p.code), name: line(p.name), client_name: line(p.client_name) })),
         };
       }
       const path = `/projects/${(matches[0] as { code: string }).code}`;

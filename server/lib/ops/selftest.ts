@@ -22,6 +22,53 @@ export interface AdminUsers {
   purgeRows(id: string): Promise<void>;
   /** How many auth users have a `selftest-` email. */
   leftoverCount(): Promise<number>;
+  /**
+   * Deletes the temporary users an earlier run left behind (a run the platform stopped): `sweepStaleUsers` over
+   * the admin API. Returns how many went. Optional so a fake admin need not have it.
+   */
+  sweepStale?(now: Date): Promise<number>;
+}
+
+/** The email of a temporary user: the only shape `sweepStaleUsers` ever deletes. */
+export const tempEmail = (): string => `selftest-${randomUUID()}@ace.invalid`;
+/** Exactly what `tempEmail` makes, anchored at both ends: a lower-case version 4 uuid, domain `ace.invalid`. */
+export const TEMP_EMAIL = /^selftest-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@ace\.invalid$/;
+/** A temporary user younger than this may belong to a run still going, and is left alone. */
+export const STALE_AFTER_MS = 10 * 60_000;
+
+/** The two calls of the auth admin API the sweep makes. */
+export interface AdminUserApi {
+  /** One page (from 1) of auth users. */
+  listUsers(page: number, perPage: number): Promise<{ id: string; email?: string | null; created_at?: string | null }[]>;
+  deleteUser(id: string): Promise<void>;
+}
+
+/**
+ * Deletes every auth user whose email is exactly a temporary user's (`TEMP_EMAIL`) and who was made more than
+ * 10 minutes before `now`. No other user, ever. Reads every page first, then deletes. Returns how many went.
+ */
+export async function sweepStaleUsers(api: AdminUserApi, now: Date, perPage = 1000, maxPages = 50): Promise<number> {
+  const stale: string[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const users = await api.listUsers(page, perPage);
+    for (const u of users) {
+      const made = typeof u.created_at === 'string' ? Date.parse(u.created_at) : NaN;
+      if (typeof u.email === 'string' && TEMP_EMAIL.test(u.email) && Number.isFinite(made) && now.getTime() - made > STALE_AFTER_MS) stale.push(u.id);
+    }
+    if (users.length < perPage) break;
+  }
+  for (const id of stale) await api.deleteUser(id);
+  return stale.length;
+}
+
+/** Runs the sweep if the admin has one; a failure is returned as a line for the run's cleanup check, never thrown. */
+export async function sweepBeforeRun(admin: AdminUsers, now: () => Date): Promise<{ swept: number; problem: string | null }> {
+  if (!admin.sweepStale) return { swept: 0, problem: null };
+  try {
+    return { swept: await admin.sweepStale(now()), problem: null };
+  } catch {
+    return { swept: 0, problem: 'the sweep of stale temporary users failed' };
+  }
 }
 
 export interface SelftestDeps {
@@ -96,7 +143,7 @@ interface TempUser {
 
 const tempUser = (label: string): TempUser => ({
   label,
-  email: `selftest-${randomUUID()}@ace.invalid`,
+  email: tempEmail(),
   password: randomBytes(24).toString('base64url'),
   id: '',
   token: '',
@@ -115,6 +162,8 @@ const rowsOf = (body: unknown): Record<string, unknown>[] => (Array.isArray(body
 
 export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
   const checks: CheckResult[] = [];
+  // Users an earlier, stopped run left behind go first, so they never fail this run's cleanup.
+  const sweep = await sweepBeforeRun(d.admin, d.now);
   const a = tempUser('A');
   const b = tempUser('B');
   const users = [a, b];
@@ -412,7 +461,8 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
           last_ok_at: null, retry_at: null, refresh_tried_at: null, digest: null, digest_at: null, key_cipher: sealed,
         });
         await d.store.putHandled(id, { ref: 'selftest', outcome: 'skipped', item_id: null, created_at: now });
-        for (const table of ['desk_connections', 'desk_handled']) {
+        await d.store.putDeskGate(id, { refused_at: [now], busy_until: null });
+        for (const table of ['desk_connections', 'desk_handled', 'desk_gate']) {
           const res = await d.rest(table, 'select=user_id', token);
           const rows = rowsOf(res.body).length;
           if (res.status === 200 && rows > 0) bad = true;
@@ -420,6 +470,7 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
         }
       } finally {
         await d.store.deleteDesk(id);
+        await d.store.putDeskGate(id, { refused_at: [], busy_until: null });
       }
       if (bad) throw new Error(`rows came back: ${lines.join('; ')}`);
       return lines.join('; ');
@@ -466,10 +517,12 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
           problems.push(`user ${u.label}: ${msgOf(e)}`);
         }
       }
+      if (sweep.problem !== null) problems.push(sweep.problem);
       const left = await d.admin.leftoverCount();
       if (left !== 0) problems.push(`${left} selftest user(s) left`);
       if (problems.length > 0) throw new Error(problems.join('; '));
-      return 'both users and all their rows deleted; no selftest user left';
+      const swept = sweep.swept > 0 ? `; ${sweep.swept} stale temporary user(s) from an earlier run deleted first` : '';
+      return `both users and all their rows deleted; no selftest user left${swept}`;
     });
   }
 

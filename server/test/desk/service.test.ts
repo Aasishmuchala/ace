@@ -136,7 +136,8 @@ describe('POST /api/desk/connect', () => {
     expect(b.status).toBe(429);
     expect(b.body.error).toMatchObject({ code: 'desk_busy', details: { retry_in_s: 120 } });
     await mode('down');
-    const d = await doConnect();
+    // after the 120 seconds the 429 asked for (the gate keeps connect away from the desk until then)
+    const d = await doConnect(C, at(3));
     expect(d.status).toBe(502);
     expect(d.body.error.code).toBe('desk_unreachable');
     expect(await getStore().getDesk(DEMO_USER_ID)).toBeNull();

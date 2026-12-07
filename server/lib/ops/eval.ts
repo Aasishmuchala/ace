@@ -1,9 +1,9 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { Assistant } from '../assistant';
 import { DESK_EVAL_CASES, EVAL_CASES, runDeskEvals, runEvals, type EvalResult, type SeededStore } from '../assistant/evals';
 import type { DeskReader } from '../desk';
 import type { Store } from '../store/types';
-import type { AdminUsers } from './selftest';
+import { sweepBeforeRun, tempEmail, type AdminUsers } from './selftest';
 
 /*
  * Eval mode (T19, group L added in T34): the 11 assistant cases (group J) on the live model, then the four desk
@@ -48,14 +48,18 @@ export interface EvalReport {
 
 export async function runEvalMode(d: EvalDeps): Promise<EvalReport> {
   const clock = d.clock ?? Date.now;
-  const budget = d.budgetMs ?? 270_000;
+  // under the route's 300 seconds with room for the slowest case still running and the cleanup
+  const budget = d.budgetMs ?? 220_000;
   const started = clock();
+  // users an earlier, stopped run left behind go first; a failure is reported in `cleanup`
+  // (by the wall clock: `d.now` is the demo clock, and a user's age is real time)
+  const sweep = await sweepBeforeRun(d.admin, () => new Date());
   const made: string[] = [];
   const pending: Promise<SeededStore>[] = [];
   let begun = 0;
 
   const prepare = async (): Promise<SeededStore> => {
-    const id = await d.admin.createUser(`selftest-${randomUUID()}@ace.invalid`, randomBytes(24).toString('base64url'));
+    const id = await d.admin.createUser(tempEmail(), randomBytes(24).toString('base64url'));
     made.push(id);
     await d.seed(d.store, id);
     return { store: d.store, userId: id };
@@ -103,6 +107,7 @@ export async function runEvalMode(d: EvalDeps): Promise<EvalReport> {
 
   const problems: string[] = [];
   if (failure !== null) problems.push(failure);
+  if (sweep.problem !== null) problems.push(sweep.problem);
   for (const id of made) {
     try {
       await d.admin.purgeRows(id);
@@ -130,7 +135,7 @@ export async function runEvalMode(d: EvalDeps): Promise<EvalReport> {
     total: EVAL_CASES.length,
     results,
     groupL,
-    cleanup: { pass: problems.length === 0, detail: problems.length === 0 ? `${made.length} temporary users deleted` : problems.join('; ') },
+    cleanup: { pass: problems.length === 0, detail: problems.length === 0 ? `${made.length} temporary users deleted${sweep.swept > 0 ? `; ${sweep.swept} stale ones from an earlier run first` : ''}` : problems.join('; ') },
   };
 }
 

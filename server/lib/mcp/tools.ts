@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { Day, DayName, EstMinutes, Id, ItemShape, Kind, PersonName, ShortTitle, Title, WindowLabel } from '../contract';
 import { getDomain } from '../domain/instance';
+import { logToolFailure } from '../http';
 import { getStore } from '../store';
 import { connectorContext } from './context';
 import { BUCKETS, fromShape, readBucket, readDay, readPeople } from './items';
@@ -50,11 +51,12 @@ function fail(code: string, message: string, details: Record<string, unknown> = 
   return { content: [{ type: 'text', text: JSON.stringify(body) }], structuredContent: body, isError: true };
 }
 
-/** Runs a tool body; an unexpected failure becomes a fixed `server_error` result with no internals in it. */
-async function guarded(fn: () => Promise<ToolResult>): Promise<ToolResult> {
+/** Runs a tool body; an unexpected failure is logged and becomes a fixed `server_error` result with no internals in it. */
+async function guarded(tool: string, fn: () => Promise<ToolResult>): Promise<ToolResult> {
   try {
     return await fn();
-  } catch {
+  } catch (e) {
+    logToolFailure('connector', tool, e);
     return fail('server_error', 'Something went wrong.');
   }
 }
@@ -66,6 +68,8 @@ async function guarded(fn: () => Promise<ToolResult>): Promise<ToolResult> {
 async function write(op: string, args: Record<string, unknown>, verb: 'added' | 'changed'): Promise<ToolResult> {
   const { userId, now } = connectorContext();
   const out = await getDomain().runOp(userId, op, args, { now, actor: 'connector' });
+  // a store failure: thrown to `guarded`, which logs it and answers the fixed sentence
+  if (!out.ok && out.cause !== undefined) throw out.cause;
   if (!out.ok) return fail(out.code, out.message, out.details);
   const parsed = ItemShape.safeParse(out.result.item);
   if (!parsed.success) return fail('server_error', 'Something went wrong.');
@@ -114,7 +118,7 @@ export function registerTools(server: McpServer): void {
       annotations: { title: 'Get the day', ...READ },
     },
     async () =>
-      guarded(async () => {
+      guarded('ace_get_day', async () => {
         const { userId, now } = connectorContext();
         return ok(await readDay(getStore(), userId, now));
       }),
@@ -133,7 +137,7 @@ export function registerTools(server: McpServer): void {
       annotations: { title: 'List items', ...READ },
     },
     async ({ bucket, person }) =>
-      guarded(async () => {
+      guarded('ace_list_items', async () => {
         const { userId, now } = connectorContext();
         return ok(await readBucket(getStore(), userId, now, bucket, person));
       }),
@@ -148,7 +152,7 @@ export function registerTools(server: McpServer): void {
       annotations: { title: 'List people', ...READ },
     },
     async () =>
-      guarded(async () => {
+      guarded('ace_list_people', async () => {
         const { userId, now } = connectorContext();
         return ok(await readPeople(getStore(), userId, now));
       }),
@@ -172,7 +176,7 @@ export function registerTools(server: McpServer): void {
       }),
       annotations: { title: 'Add an item', ...WRITE },
     },
-    async (args) => guarded(() => write('add_item', defined(args), 'added')),
+    async (args) => guarded('ace_add_item', () => write('add_item', defined(args), 'added')),
   );
 
   server.registerTool(
@@ -191,7 +195,7 @@ export function registerTools(server: McpServer): void {
       }),
       annotations: { title: 'Update an item', ...WRITE, idempotentHint: true },
     },
-    async (args) => guarded(() => write('update_item', defined(args), 'changed')),
+    async (args) => guarded('ace_update_item', () => write('update_item', defined(args), 'changed')),
   );
 
   server.registerTool(
@@ -203,7 +207,7 @@ export function registerTools(server: McpServer): void {
       inputSchema: z.object({ item_id: itemId, day: dayName }),
       annotations: { title: 'Schedule an item', ...WRITE, idempotentHint: true },
     },
-    async ({ item_id, day }) => guarded(() => write('schedule', { item_id, day }, 'changed')),
+    async ({ item_id, day }) => guarded('ace_schedule_item', () => write('schedule', { item_id, day }, 'changed')),
   );
 
   server.registerTool(
@@ -219,7 +223,7 @@ export function registerTools(server: McpServer): void {
       annotations: { title: 'Close an item', ...WRITE, destructiveHint: true },
     },
     async ({ item_id, outcome }) =>
-      guarded(() => {
+      guarded('ace_close_item', () => {
         if (outcome === 'done') return write('complete', { item_id }, 'changed');
         if (outcome === 'dropped') return write('drop', { item_id }, 'changed');
         return write('decide', { item_id, decision: outcome }, 'changed');
@@ -234,6 +238,6 @@ export function registerTools(server: McpServer): void {
       inputSchema: z.object({ item_id: itemId, person_name: PersonName, due_date: isoDay }),
       annotations: { title: 'Hand off an item', ...WRITE },
     },
-    async ({ item_id, person_name, due_date }) => guarded(() => write('hand_off', { item_id, person_name, due_date }, 'changed')),
+    async ({ item_id, person_name, due_date }) => guarded('ace_hand_off', () => write('hand_off', { item_id, person_name, due_date }, 'changed')),
   );
 }

@@ -15,7 +15,7 @@ import { ConstraintError, type DeskConnection, type ItemRow, type NewDeskConnect
  *   - its test desk_handled rows (refs `contract:<tag>:...`),
  *   - a settings row (read as defaults) if the user had none.
  * Calendar rows and devices it made are removed; settings values are restored; the user's desk connection
- * is put back as it was (or removed when there was none).
+ * and desk connect gate are put back as they were (or removed or emptied when there was none).
  */
 
 export interface ContractCheck {
@@ -269,6 +269,17 @@ export async function runStoreContract(store: Store, userId: string): Promise<Co
     expect(await rejects(store.insertMessage(userId, { ...msg, created_at: m(5) })), 'insertMessage on a taken day');
   });
 
+  await check('messages: countMessages counts by role and origin in [from, to)', async () => {
+    const from = m(0);
+    const to = m(3);
+    expect((await store.countMessages(userId, { role: 'user', origin: 'chat', from, to })) === 2, 'user chat');
+    expect((await store.countMessages(userId, { role: 'assistant', origin: 'chat', from, to })) === 1, 'assistant chat');
+    expect((await store.countMessages(userId, { role: 'assistant', origin: 'chat', from, to: m(1) })) === 0, 'the end is left out');
+    expect((await store.countMessages(userId, { role: 'assistant', origin: 'chat', from: m(1), to })) === 1, 'the start is kept');
+    expect((await store.countMessages(userId, { role: 'assistant', origin: 'brief', from, to })) === 0, 'another origin');
+    expect((await store.countMessages(otherUser, { role: 'user', origin: 'chat', from, to })) === 0, 'another user');
+  });
+
   await check('calendar: replace overwrites the day, accepts a repeated block, and an empty list clears it', async () => {
     expect((await store.getCalendarDay(userId, calDay)).length === 0, 'unknown day starts empty');
     await store.replaceCalendarDay(userId, calDay, [
@@ -399,6 +410,17 @@ export async function runStoreContract(store: Store, userId: string): Promise<Co
     expect((await store.listHandled(otherUser)).length === 0, 'another user sees it');
   });
 
+  const originalGate = await store.getDeskGate(userId).catch(() => null);
+  await check('desk gate: a user without a row reads empty; put round-trips; another user sees none', async () => {
+    expect(JSON.stringify(await store.getDeskGate(otherUser)) === JSON.stringify({ refused_at: [], busy_until: null }), 'empty read');
+    const gate = { refused_at: [iso(base), iso(base + 1000)], busy_until: iso(base + 600_000) };
+    await store.putDeskGate(userId, gate);
+    expect(JSON.stringify(await store.getDeskGate(userId)) === JSON.stringify(gate), 'round trip');
+    expect((await store.getDeskGate(otherUser)).refused_at.length === 0, 'another user sees it');
+    await store.putDeskGate(userId, { refused_at: [], busy_until: null });
+    expect(JSON.stringify(await store.getDeskGate(userId)) === JSON.stringify({ refused_at: [], busy_until: null }), 'cleared');
+  });
+
   await check('settings: desk_prompt_dismissed persists', async () => {
     const before = (await store.getSettings(userId)).desk_prompt_dismissed;
     expect((await store.patchSettings(userId, { desk_prompt_dismissed: !before })).desk_prompt_dismissed === !before, 'patch');
@@ -420,6 +442,11 @@ export async function runStoreContract(store: Store, userId: string): Promise<Co
     else await store.deleteDesk(userId);
   } catch {
     cleanup.push('desk');
+  }
+  try {
+    await store.putDeskGate(userId, originalGate ?? { refused_at: [], busy_until: null });
+  } catch {
+    cleanup.push('desk gate');
   }
   for (const id of itemIds) {
     try {

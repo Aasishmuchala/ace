@@ -34,14 +34,14 @@ describe('projectForModel', () => {
     expect(p.open_tasks).toEqual([{ title: 'Render the 12 views', assignee_name: 'Kabir Sethi', due_on: '2026-12-12', status: 'doing', note: 'Eight of twelve done' }]);
     expect(p.next_milestone).toEqual({ name: 'Still renders', due_on: '2026-12-18', words: 'In 11 days' });
   });
-  it('cuts every string to one line of at most 120 characters and caps open tasks at 25', () => {
+  it('cuts every string to one line of at most 120 characters and caps open tasks at 20', () => {
     const raw = fx('project.STH-26-015.json') as Record<string, any>;
     raw.name = `Line one\nline two ${'x'.repeat(200)}`;
     raw.tasks = Array.from({ length: 40 }, (_, i) => ({ title: `T${i}`, status: i === 0 ? 'done' : 'todo', due_on: `2026-12-${String(10 + (i % 18)).padStart(2, '0')}`, note: null, assignee_name: null }));
     const q = projectForModel(raw);
     expect(q.name).not.toContain('\n');
     expect((q.name as string).length).toBe(120);
-    expect(q.open_tasks).toHaveLength(25);
+    expect(q.open_tasks).toHaveLength(20);
     expect(q.open_tasks.some((t) => t.title === 'T0')).toBe(false);
     expect(q.open_tasks.map((t) => t.due_on)).toEqual([...q.open_tasks.map((t) => t.due_on)].sort());
   });
@@ -64,9 +64,9 @@ describe('overviewForModel', () => {
     expect(keys(o).has('id')).toBe(false);
     expect(keys(o).has('tasks_done')).toBe(false);
   });
-  it('caps projects at 30', () => {
+  it('caps projects at 20', () => {
     const raw = fx('overview.json') as Record<string, any>;
     raw.projects = Array.from({ length: 45 }, () => raw.projects[0]);
-    expect(overviewForModel(raw).projects).toHaveLength(30);
+    expect(overviewForModel(raw).projects).toHaveLength(20);
   });
 });

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Day, Id, IsoTime } from './primitives';
+import { Day, Id, IsoTime, LIMIT_SENTENCES } from './primitives';
 import { OpCall } from './ops';
 import { DayItemSchema } from './errors';
 import { ItemShape } from './primitives';
@@ -57,19 +57,23 @@ export type MessagesResponse = z.infer<typeof MessagesResponse>;
 
 /* PUT /api/calendar */
 export const CalendarRequest = z.object({
-  days: z.array(
-    z.object({
-      day: Day,
-      blocks: z.array(
-        z
-          .object({
-            start_min: z.number().int().min(0).max(1440),
-            end_min: z.number().int().min(0).max(1440),
-          })
-          .refine((b) => b.end_min > b.start_min, { message: 'end after start' }),
-      ),
-    }),
-  ),
+  days: z
+    .array(
+      z.object({
+        day: Day,
+        blocks: z
+          .array(
+            z
+              .object({
+                start_min: z.number().int().min(0).max(1440),
+                end_min: z.number().int().min(0).max(1440),
+              })
+              .refine((b) => b.end_min > b.start_min, { message: 'end after start' }),
+          )
+          .max(100, { message: LIMIT_SENTENCES.calendarBlocks }),
+      }),
+    )
+    .max(14, { message: LIMIT_SENTENCES.calendarDays }),
 });
 export type CalendarRequest = z.infer<typeof CalendarRequest>;
 export const CalendarResponse = z.object({ ok: z.literal(true), state: State });
