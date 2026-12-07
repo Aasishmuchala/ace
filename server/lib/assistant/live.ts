@@ -229,7 +229,7 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
         const [items, people, state] = await Promise.all([
           store.listItems(userId, { status: 'open' }),
           store.listPeople(userId),
-          getState(store, userId, now),
+          getState(store, userId, now, { forApp: false }),
         ]);
         const stateText = stateBlock({
           now,

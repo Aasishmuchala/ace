@@ -50,8 +50,15 @@ function chaseButton(it: ItemRow, person: Person | undefined, today: string, opt
 /**
  * Composes the State of 4.5 from the store with the rules of 4.6. Reads only, except that the desk digest may be
  * refreshed first (`ensureDesk`, 4.12), which never fails the read.
+ *
+ * `forApp: false` is for callers that are not one of the app's own screens (the connector, the assistant's
+ * state block). For them no outside service is called and the card only the app draws is left out, so a
+ * request from an outside program can never make the server use the desk key.
  */
-export async function getState(store: Store, userId: string, now: Date): Promise<State> {
+export interface StateOptions {
+  forApp?: boolean;
+}
+export async function getState(store: Store, userId: string, now: Date, opts: StateOptions = {}): Promise<State> {
   const today = istDay(now);
   const [settings, people, all, blocks] = await Promise.all([
     store.getSettings(userId),
@@ -59,7 +66,7 @@ export async function getState(store: Store, userId: string, now: Date): Promise
     store.listItems(userId, { status: 'open' }),
     store.getCalendarDay(userId, today),
   ]);
-  const desk = await deskCardFor(store, userId, now, settings.desk_prompt_dismissed);
+  const desk = opts.forApp === false ? null : await deskCardFor(store, userId, now, settings.desk_prompt_dismissed);
   const done = await store.listItems(userId, { status: 'done', day: today });
   const personById = new Map(people.map((p) => [p.id, p]));
 

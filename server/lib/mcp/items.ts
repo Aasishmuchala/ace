@@ -89,7 +89,7 @@ async function onDay(store: Store, userId: string, day: string): Promise<ItemRow
 export async function readDay(store: Store, userId: string, now: Date) {
   const s = await snapshot(store, userId, now);
   const three = await onDay(store, userId, s.today);
-  const state = await getState(store, userId, now);
+  const state = await getState(store, userId, now, { forApp: false });
   const card = state.brief.day;
   return {
     today: s.today,
