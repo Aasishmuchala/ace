@@ -47,8 +47,35 @@ function realAdmin(): AdminUsers {
 
 const publishableKey = () => process.env.SUPABASE_PUBLISHABLE_KEY ?? '';
 
-export function realSelftestDeps(): SelftestDeps {
+async function restCall(table: string, query: string, bearer: string, init?: { method?: string; body?: unknown }) {
+  const url = process.env.SUPABASE_URL;
+  const key = publishableKey();
+  if (!url) throw new Error('SUPABASE_URL is not set');
+  if (!key) throw new Error('SUPABASE_PUBLISHABLE_KEY is not set');
+  const res = await fetch(`${url}/rest/v1/${table}${query === '' ? '' : `?${query}`}`, {
+    method: init?.method ?? 'GET',
+    headers: {
+      apikey: key,
+      authorization: `Bearer ${bearer}`,
+      accept: 'application/json',
+      ...(init?.body !== undefined ? { 'content-type': 'application/json', prefer: 'return=minimal' } : {}),
+    },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+    signal: AbortSignal.timeout(10_000),
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  return { status: res.status, body };
+}
+
+export function realSelftestDeps(origin: string): SelftestDeps {
   return {
+    origin,
+    http: (url, init) => fetch(url, { signal: AbortSignal.timeout(10_000), ...init }),
     admin: realAdmin(),
     store: getStore(),
     makeDomain: createDomain,
@@ -63,22 +90,11 @@ export function realSelftestDeps(): SelftestDeps {
       if (error || !token) throw new Error(`sign-in failed (${error?.status ?? 'no session'})`);
       return token;
     },
-    async rest(table, query, token) {
-      const url = process.env.SUPABASE_URL;
-      const key = publishableKey();
-      if (!url) throw new Error('SUPABASE_URL is not set');
-      if (!key) throw new Error('SUPABASE_PUBLISHABLE_KEY is not set');
-      const res = await fetch(`${url}/rest/v1/${table}?${query}`, {
-        headers: { apikey: key, authorization: `Bearer ${token}`, accept: 'application/json' },
-        signal: AbortSignal.timeout(15_000),
-      });
-      let body: unknown = null;
-      try {
-        body = await res.json();
-      } catch {
-        body = null;
-      }
-      return { status: res.status, body };
+    async rest(table, query, token, init) {
+      return restCall(table, query, token, init);
+    },
+    async restAnon(table, query) {
+      return restCall(table, query, publishableKey());
     },
     assistant: createLiveAssistant(),
     now: () => new Date(),

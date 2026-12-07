@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Assistant } from '../assistant';
 import type { Domain } from '../domain';
-import { istDay } from '../rules';
+import { mintConnectorToken } from '../auth/connector';
+import { addDays, istDay } from '../rules';
 import { runStoreContract } from '../store/contract';
 import type { ItemRow, Store } from '../store/types';
 import { redact } from './auth';
@@ -28,8 +29,13 @@ export interface SelftestDeps {
   makeDomain(store: Store): Domain;
   /** Signs a user in with the public key and returns the session token. Throws when the key is not set. */
   signIn(email: string, password: string): Promise<string>;
-  /** One read of the Supabase REST endpoint with the user's own token. */
-  rest(table: string, query: string, token: string): Promise<{ status: number; body: unknown }>;
+  /** One call of the Supabase REST endpoint with the user's own token (a read unless `init` says otherwise). */
+  rest(table: string, query: string, token: string, init?: { method?: string; body?: unknown }): Promise<{ status: number; body: unknown }>;
+  /** One read with the publishable key alone, as a signed-out client sends it. */
+  restAnon(table: string, query: string): Promise<{ status: number; body: unknown }>;
+  /** The server's own address (from the incoming request) and a fetcher for it. */
+  origin: string;
+  http(url: string, init: RequestInit): Promise<Response>;
   assistant: Assistant;
   now(): Date;
   /** Values that must never appear in the report. */
@@ -56,8 +62,11 @@ export const CHECK_NAMES = [
   'store isolation',
   'sign in both users',
   'REST items: each user reads only its own',
+  "REST insert with another user's id refused",
   'REST connector_tokens refused',
   'REST devices refused',
+  'REST with the publishable key alone returns nothing',
+  'connector isolation',
   'assistant turn',
   'cleanup',
 ] as const;
@@ -94,6 +103,7 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
   const a = tempUser('A');
   const b = tempUser('B');
   const users = [a, b];
+  const keys: string[] = [];
 
   const run = async (name: string, fn: () => Promise<string | void>) => {
     const t = Date.now();
@@ -188,6 +198,10 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
           id: randomUUID(), token_hash: randomBytes(32).toString('hex'), label: 'selftest', created_at: created, last_used_at: null, revoked_at: null,
         });
       }
+      for (const u of users) {
+        await d.store.insertMessage(u.id, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text: 'selftest' }], created_at: created });
+        await d.store.replaceCalendarDay(u.id, '2094-01-01', [{ start_min: 600, end_min: 660 }], created);
+      }
       return `A holds ${aSeen.length} items, B holds 2; no crossing by list, get or patch`;
     });
 
@@ -212,6 +226,20 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
       return lines.join('; ');
     });
 
+    await run("REST insert with another user's id refused", async () => {
+      const lines: string[] = [];
+      const pairs: [TempUser, TempUser][] = [[a, b], [b, a]];
+      for (const [from, to] of pairs) {
+        const marker = randomBytes(6).toString('hex');
+        const title = `selftest cross ${marker}`;
+        const res = await d.rest('items', '', needToken(from), { method: 'POST', body: { user_id: need(to), kind: 'do', title } });
+        if (res.status >= 200 && res.status < 300) throw new Error(`${from.label} inserted a row as ${to.label}: HTTP ${res.status}`);
+        if ((await d.store.listItems(to.id)).some((i) => i.title === title)) throw new Error(`${to.label} holds the row ${from.label} tried to insert`);
+        lines.push(`${from.label} as ${to.label} HTTP ${res.status}, nothing stored`);
+      }
+      return lines.join('; ');
+    });
+
     for (const table of ['connector_tokens', 'devices']) {
       await run(`REST ${table} refused`, async () => {
         const lines: string[] = [];
@@ -226,6 +254,77 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
         return lines.join('; ');
       });
     }
+
+    await run('REST with the publishable key alone returns nothing', async () => {
+      const lines: string[] = [];
+      let bad = false;
+      for (const table of ['settings', 'people', 'items', 'messages', 'calendar_blocks', 'devices', 'connector_tokens']) {
+        const res = await d.restAnon(table, 'select=*&limit=5');
+        const rows = rowsOf(res.body).length;
+        if (res.status === 200 && rows > 0) bad = true;
+        lines.push(`${table} ${res.status}`);
+      }
+      if (bad) throw new Error(`rows came back: ${lines.join(', ')}`);
+      return lines.join(', ');
+    });
+
+    await run('connector isolation', async () => {
+      const now = d.now();
+      const today = istDay(now);
+      const info = new Map<string, { marker: string; person: string; ids: string[]; key: string }>();
+      for (const u of users) {
+        const marker = randomBytes(6).toString('hex');
+        const uid = need(u);
+        const created = now.toISOString();
+        const person = await d.store.createPerson(uid, { name: `Selftest ${marker}`, created_at: created });
+        const doItem = await d.store.insertItem(uid, newItem(`selftest ${marker} do`, created));
+        let slot = await d.store.claimSlot(uid, doItem.id, today);
+        if (slot === null) {
+          // today is full of this run's own items: free one slot
+          const held = (await d.store.listItems(uid, { day: today })).find((i) => i.title.startsWith('selftest item'));
+          if (held) await d.store.patchItem(uid, held.id, { status: 'dropped', day: null, slot: null });
+          slot = await d.store.claimSlot(uid, doItem.id, today);
+        }
+        if (slot === null) throw new Error(`no slot free today for ${u.label}`);
+        const chase = await d.store.insertItem(uid, newItem(`selftest ${marker} chase`, created, { kind: 'chase', person_id: person.id, due_date: addDays(today, 0) }));
+        const { token } = await mintConnectorToken(d.store, uid, 'selftest', now);
+        keys.push(token);
+        info.set(u.label, { marker, person: person.name, ids: [doItem.id, chase.id], key: token });
+      }
+      const call = async (key: string, id: number, name: string, args: Record<string, unknown>) => {
+        const res = await d.http(`${d.origin}/api/mcp`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        return { status: res.status, text: await res.text() };
+      };
+      const calls: [string, Record<string, unknown>][] = [
+        ['ace_get_day', {}],
+        ['ace_list_items', { bucket: 'all_open' }],
+        ['ace_list_items', { bucket: 'chase' }],
+        ['ace_list_people', {}],
+      ];
+      const lines: string[] = [];
+      for (const [me, other] of [['A', 'B'], ['B', 'A']] as const) {
+        const mine = info.get(me)!;
+        const theirs = info.get(other)!;
+        let seen = false;
+        for (const [i, [name, args]] of calls.entries()) {
+          const r = await call(mine.key, i + 1, name, args);
+          if (r.status !== 200) throw new Error(`${me}'s key: ${name} answered HTTP ${r.status}`);
+          if (r.text.includes(mine.marker)) seen = true;
+          const leaked = [theirs.marker, theirs.person, ...theirs.ids].find((v) => r.text.includes(v));
+          if (leaked !== undefined) throw new Error(`${me}'s key: ${name} showed ${other}'s data`);
+        }
+        if (!seen) throw new Error(`${me}'s key never showed ${me}'s own marker`);
+        const st = await d.http(`${d.origin}/api/state`, { method: 'GET', headers: { authorization: `Bearer ${mine.key}` }, signal: AbortSignal.timeout(10_000) });
+        if (st.status !== 401) throw new Error(`${me}'s key on /api/state answered HTTP ${st.status}, expected 401`);
+        lines.push(`${me}: 4 calls HTTP 200, own marker seen, none of ${other}'s; /api/state 401`);
+      }
+      return lines.join('; ');
+    });
 
     await run('assistant turn', async () => {
       const id = need(a);
@@ -264,7 +363,7 @@ export async function runSelftest(d: SelftestDeps): Promise<SelftestReport> {
     });
   }
 
-  const secrets = [...users.flatMap((u) => [u.password, u.token]), ...(d.secrets?.() ?? [])].filter((s) => s !== '');
+  const secrets = [...users.flatMap((u) => [u.password, u.token]), ...keys, ...(d.secrets?.() ?? [])].filter((s) => s !== '');
   for (const c of checks) c.detail = redact(c.detail, secrets);
   return { pass: checks.every((c) => c.pass), checks };
 }

@@ -15,5 +15,5 @@ export const POST = handle(async (req: Request) => {
   const mode = new URL(req.url).searchParams.get('mode');
   if (mode === 'eval') return json(await runEvalMode(realEvalDeps()));
   if (mode !== null && mode !== '') throw new ApiError('bad_request', 'Unknown mode.');
-  return json(await runSelftest(realSelftestDeps()));
+  return json(await runSelftest(realSelftestDeps(new URL(req.url).origin)));
 });

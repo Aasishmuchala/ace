@@ -3,7 +3,9 @@ import { GET as health } from '../../app/api/health/route';
 import { POST as selftest } from '../../app/api/ops/selftest/route';
 import type { Assistant } from '../../lib/assistant';
 import { EVAL_CASES } from '../../lib/assistant/evals';
+import { hashConnectorToken } from '../../lib/auth/connector';
 import { createDomain } from '../../lib/domain';
+import { readBucket, readDay, readPeople } from '../../lib/mcp/items';
 import { runEvalMode } from '../../lib/ops/eval';
 import { rekeyed } from '../../lib/ops/rekey';
 import { CHECK_NAMES, runSelftest, type AdminUsers, type SelftestDeps } from '../../lib/ops/selftest';
@@ -121,10 +123,30 @@ function fakes(over: Partial<SelftestDeps> = {}, adminOver: Partial<AdminUsers> 
       userOf.set(t, t.split('-').slice(1, 6).join('-'));
       return t;
     },
-    async rest(table, _q, token) {
+    async rest(table, _q, token, init) {
+      if (init?.method === 'POST') return { status: 403, body: { code: '42501' } };
       const uid = userOf.get(token)!;
       if (table === 'items') return { status: 200, body: (await store.listItems(uid)).map((i) => ({ id: i.id, user_id: uid })) };
       return { status: 403, body: { code: '42501' } };
+    },
+    async restAnon() {
+      return { status: 200, body: [] };
+    },
+    origin: 'http://fake.invalid',
+    // the fake origin: /api/mcp answers from the real read functions for the key's own user; /api/state refuses keys
+    async http(url, init) {
+      const path = new URL(url).pathname;
+      const key = String((init.headers as Record<string, string>).authorization ?? '').replace('Bearer ', '');
+      const found = await store.findConnectorTokenByHash(hashConnectorToken(key));
+      if (path === '/api/state') return new Response(null, { status: 401 });
+      if (!found) return new Response(null, { status: 401 });
+      const { name, arguments: args } = JSON.parse(String(init.body)).params;
+      const now = new Date();
+      const out =
+        name === 'ace_get_day' ? await readDay(store, found.userId, now)
+        : name === 'ace_list_items' ? await readBucket(store, found.userId, now, args.bucket)
+        : await readPeople(store, found.userId, now);
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { structuredContent: out, content: [{ type: 'text', text: JSON.stringify(out) }] } });
     },
     assistant,
     now: () => new Date(DEMO_NOW),
@@ -275,5 +297,91 @@ describe('rekeyed seed', () => {
     for (const i of items) expect(i.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-/);
     const people = await store.listPeople(id);
     expect(items.filter((i) => i.person_id).every((i) => people.some((p) => p.id === i.person_id))).toBe(true);
+  });
+});
+
+describe('the three isolation checks', () => {
+  const find = (r: { checks: { name: string; pass: boolean; detail: string }[] }, name: string) => r.checks.find((c) => c.name === name)!;
+  const INSERT = "REST insert with another user's id refused";
+  const ANON = 'REST with the publishable key alone returns nothing';
+  const CONN = 'connector isolation';
+
+  it('all three pass with good fakes', async () => {
+    const report = await runSelftest(fakes().deps);
+    for (const n of [INSERT, ANON, CONN]) expect(find(report, n).pass, `${n}: ${find(report, n).detail}`).toBe(true);
+    expect(find(report, ANON).detail).toContain('connector_tokens 200');
+  });
+
+  it('insert as another user fails when the endpoint accepts it', async () => {
+    const f = fakes();
+    const rest = f.deps.rest;
+    f.deps.rest = async (t, q, tok, init) => (init?.method === 'POST' ? { status: 201, body: null } : rest(t, q, tok, init));
+    expect(find(await runSelftest(f.deps), INSERT).pass).toBe(false);
+  });
+
+  it('insert as another user fails when the row lands in the other store even if the answer is an error', async () => {
+    const f = fakes();
+    const rest = f.deps.rest;
+    f.deps.rest = async (t, q, tok, init) => {
+      if (init?.method === 'POST') {
+        const b = init.body as { user_id: string; title: string };
+        await f.store.insertItem(b.user_id, { id: crypto.randomUUID(), kind: 'do', title: b.title, short_title: null, status: 'open', person_id: null, due_date: null, est_minutes: null, window_label: null, day: null, slot: null, slip_count: 0, needs_choice: false, decision: null, source: 'app', chase_count: 0, last_chased_at: null, created_at: DEMO_NOW, updated_at: DEMO_NOW, done_at: null });
+        return { status: 403, body: null };
+      }
+      return rest(t, q, tok, init);
+    };
+    expect(find(await runSelftest(f.deps), INSERT).pass).toBe(false);
+  });
+
+  it('the publishable key alone passes on 401 and fails on a 200 with rows', async () => {
+    const f = fakes();
+    f.deps.restAnon = async () => ({ status: 401, body: { message: 'no' } });
+    expect(find(await runSelftest(f.deps), ANON).pass).toBe(true);
+    const g = fakes();
+    g.deps.restAnon = async (t) => (t === 'messages' ? { status: 200, body: [{ id: 1 }] } : { status: 200, body: [] });
+    const bad = find(await runSelftest(g.deps), ANON);
+    expect(bad.pass).toBe(false);
+    expect(bad.detail).toContain('messages 200');
+  });
+
+  it('connector isolation fails when one key shows the other user\'s marker', async () => {
+    const f = fakes();
+    const http = f.deps.http;
+    f.deps.http = async (url, init) => {
+      const res = await http(url, init);
+      if (new URL(url).pathname !== '/api/mcp') return res;
+      const body = JSON.parse(await res.text());
+      const titles: string[] = [];
+      for (const u of f.alive) for (const i of await f.store.listItems(u)) titles.push(i.title);
+      body.result.content[0].text += titles.join(' ');
+      return Response.json(body);
+    };
+    const r = find(await runSelftest(f.deps), CONN);
+    expect(r.pass).toBe(false);
+    expect(r.detail).toContain("data");
+  });
+
+  it('connector isolation fails when the state route accepts a connector key, or a call is not 200', async () => {
+    const f = fakes();
+    const http = f.deps.http;
+    f.deps.http = async (url, init) => (new URL(url).pathname === '/api/state' ? new Response('{}', { status: 200 }) : http(url, init));
+    expect(find(await runSelftest(f.deps), CONN).detail).toContain('/api/state');
+    const g = fakes();
+    g.deps.http = async () => new Response(null, { status: 500 });
+    expect(find(await runSelftest(g.deps), CONN).pass).toBe(false);
+  });
+
+  it('a hanging origin is a failed check, not a thrown self-test, and the keys stay out of the report', async () => {
+    const f = fakes();
+    let seenKey = '';
+    f.deps.http = async (_u, init) => {
+      seenKey = String((init.headers as Record<string, string>).authorization).replace('Bearer ', '');
+      throw new Error(`timeout calling with ${seenKey}`);
+    };
+    const report = await runSelftest(f.deps);
+    expect(find(report, CONN).pass).toBe(false);
+    expect(seenKey.startsWith('ace_')).toBe(true);
+    expect(JSON.stringify(report)).not.toContain(seenKey);
+    expect(report.checks.at(-1)!.name).toBe('cleanup');
   });
 });
