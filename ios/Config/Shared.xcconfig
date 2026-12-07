@@ -8,5 +8,13 @@ ACE_BASE_URL_PROD = https:/$()/ace-inky-six.vercel.app
 SUPABASE_URL = https:/$()/hfdyiilutcwjcyrugsnq.supabase.co
 SUPABASE_PUBLISHABLE_KEY = sb_publishable_FTFAmYv0TCCU3mD920YL7Q_7oIY9GvC
 
+// Push notifications (T28). Off by default: no push entitlement is signed and the app never asks or registers.
+// The owner's Local.xcconfig sets ACE_PUSH = YES once the paid team and the push key exist (needs DEVELOPMENT_TEAM).
+// Debug.xcconfig and Release.xcconfig set ACE_APS_ENVIRONMENT, which ACE.push.entitlements expands.
+ACE_PUSH = NO
+ACE_ENTITLEMENTS_NO = ACE/ACE.entitlements
+ACE_ENTITLEMENTS_YES = ACE/ACE.push.entitlements
+ACE_ENTITLEMENTS = $(ACE_ENTITLEMENTS_$(ACE_PUSH))
+
 // DEVELOPMENT_TEAM lives in the untracked Local.xcconfig (needed only to run on a real iPhone).
 #include? "Local.xcconfig"

@@ -131,7 +131,7 @@ struct ConnectorSection: View {
     private func failed(_ error: any Error, _ text: String) async {
         if let apiError = error as? ACEAPIError, apiError.isUnauthorized, !model.isFixture {
             model.isSettingsPresented = false
-            await model.session.signOut()
+            await model.signOut(sessionEnded: true)
             return
         }
         note = text

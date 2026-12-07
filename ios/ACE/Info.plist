@@ -24,6 +24,8 @@
 	<true/>
 	<key>ACEBaseURL</key>
 	<string>$(ACE_BASE_URL)</string>
+	<key>ACEPush</key>
+	<string>$(ACE_PUSH)</string>
 	<key>ACESupabaseURL</key>
 	<string>$(SUPABASE_URL)</string>
 	<key>ACESupabasePublishableKey</key>
@@ -59,6 +61,13 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UIUserInterfaceStyle</key>
 	<string>Dark</string>

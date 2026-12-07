@@ -12,6 +12,8 @@ import Foundation
 /// - `-ACEBaseURL <url>`: overrides the build's server address (live mode).
 /// - `-ACENow <ISO>`: sent as `x-ace-now` (the local memory server only; production ignores it).
 /// - `-ACESpecimen`: show the type and token proof sheet instead of the app (`scripts/shots.sh specimen`).
+/// - `-ACEPushTest`: with the dev session (a server on this Mac), register for push as a real session would, when
+///   the build has `ACE_PUSH = YES` (`PushLocalTests`). Otherwise the dev session never asks or registers.
 struct LaunchOptions: Sendable {
     var fixture: String?
     var screen: ScreenName?
@@ -20,6 +22,7 @@ struct LaunchOptions: Sendable {
     var baseURL: URL?
     var now: String?
     var specimen = false
+    var pushTest = false
 
     #if DEBUG
     static let current = LaunchOptions(arguments: ProcessInfo.processInfo.arguments)
@@ -44,6 +47,7 @@ struct LaunchOptions: Sendable {
         baseURL = value("-ACEBaseURL").flatMap(URL.init(string:))
         now = value("-ACENow")
         specimen = arguments.contains("-ACESpecimen")
+        pushTest = arguments.contains("-ACEPushTest")
     }
 
     var isFixture: Bool { fixture != nil }

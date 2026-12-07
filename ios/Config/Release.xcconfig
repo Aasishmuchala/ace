@@ -2,3 +2,6 @@
 
 ACE_BASE_URL = $(ACE_BASE_URL_PROD)
 ACE_ALLOW_LOCAL_NETWORKING = NO
+
+// The Apple push environment signed into ACE.push.entitlements when ACE_PUSH = YES.
+ACE_APS_ENVIRONMENT = production

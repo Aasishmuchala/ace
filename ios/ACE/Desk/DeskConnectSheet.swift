@@ -251,7 +251,7 @@ struct DeskConnectSheet: View {
             if let apiError = error as? ACEAPIError, apiError.isUnauthorized, !model.isFixture {
                 dismiss()
                 model.isSettingsPresented = false
-                await model.session.signOut()
+                await model.signOut(sessionEnded: true)
                 return
             }
             if fromCamera { scanPaused = true }
