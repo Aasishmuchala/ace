@@ -13,5 +13,7 @@ export const GET = handle(async (req?: Request) => {
   requireOpsSecret(req);
   const t = Date.now();
   await getStore().getSettings('00000000-0000-4000-8000-000000000000');
-  return json({ ...base, deep: true, read_ms: Date.now() - t });
+  const ms = Date.now() - t;
+  // `db_ms` is the field of 4.4; `read_ms` is the same number under the name the deploy notes use
+  return json({ ...base, deep: true, db_ms: ms, read_ms: ms });
 });
