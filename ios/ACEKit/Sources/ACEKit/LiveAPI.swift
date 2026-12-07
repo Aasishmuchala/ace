@@ -64,6 +64,25 @@ public final class LiveAPI: ACEAPI {
         let _: Ack = try await request("DELETE", "api/connector/token/\(escaped)")
     }
 
+    public func deskConnect(code: String) async throws -> ACEState {
+        let response: StateResponse = try await request("POST", "api/desk/connect", body: ["code": code])
+        return response.state
+    }
+
+    public func deskStatus() async throws -> DeskInfo {
+        try await request("GET", "api/desk")
+    }
+
+    public func deskRefresh() async throws -> ACEState {
+        let response: StateResponse = try await request("POST", "api/desk/refresh")
+        return response.state
+    }
+
+    public func deskDisconnect() async throws -> ACEState {
+        let response: StateResponse = try await request("DELETE", "api/desk")
+        return response.state
+    }
+
     // MARK: Transport
 
     struct Ack: Decodable {}

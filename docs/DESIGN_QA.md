@@ -104,6 +104,28 @@ before and after). No row is open.
 | 14 | Tap targets | 44 | send 44 x 44, compact rows 64 high (PeopleTests asserts >= 43.99) | pass |
 | 15 | Glow | radial 120% 50% at 0% -6% | `ScreenGlow.people`, warm top left | pass |
 
+## Desk card (no design file; T33)
+
+The "Your desk" card has no design file. It was checked against the tokens and against the "Your day" card it
+follows, on `scripts/shots.sh brief desk` (connected, `state.desk.json`, Brief scrolled so the card shows under the
+rows card) and `scripts/shots.sh brief empty` (not connected), on `ACE-T10` (390 x 844). Values in points, absolute
+(the card scrolls, so there is no design-frame offset); colours sampled from the pixels.
+
+| # | Element | Token (from the "Your day" card or the named source) | Measured in the app | Status |
+|---|---|---|---|---|
+| 1 | Card box | `CardContainer`: #1A1918 fill, 1 pt #30302E border outside 16 padding, radius 12, shadow 0 20 50 rgba(0,0,0,.35); 12 below the rows card | fill #1A1918 and border #30302E sampled; border x 22.0–22.7 as the day card; 12.0 below the rows card's bottom border (472.3 to 484.3) | pass |
+| 2 | Content inset | 16 + 1 from the card edge, as the day card (content x 40.0) | every row starts at x 39.3–40.0 (label, line, stats, deadline, source) | pass |
+| 3 | "Your desk" label | Inter 11, 0.22em, capitals, #9C9A92 (`SmallLabel`, the day card's "Your day") | cap band 503.7–512.3 (8.6 high), the same height as "YOUR DAY" (313.7–322.3 on `brief.empty.png`); 19.0 below the card's top border (the day card's label sits 23.3 down because it shares a baseline with the 20 pt free figure, which this card does not have) | pass |
+| 4 | Two-part line | Inter 14, line-height 1.45, #DEDCD1, accent part #D97757 first (`SplitLine`, the day card's line); 12 below the label | "One project late." samples #D97757, "Two wait on a client." #DEDCD1; one line at 390 wide; empty card's line wraps to two lines inside the padding | pass |
+| 5 | Stats row | number Newsreader 34, 300, lining (Today's row numbers), caption Inter 11, 0.16em, capitals, #9C9A92 (People's count captions), 6 apart; accent #D97757 when flagged; four columns spread edge to edge | "1" Late and "1" Invoices sample #D97757, "4" and "3" #FAF9F5; captions break between words only ("CHANGES / OPEN", "INVOICES / TO CHASE"), 22 pt or more between columns, nothing clipped | pass |
+| 6 | Deadline rows | Inter 13 (`ACEType.detail`): project #87867F on the left, "what · when" on the right in #DEDCD1, #D97757 when late; 8 between rows | "The Banyan Residences" left at x 39.7, "Still renders · In 4 days" right ink edge 350.3 (content edge 351); long pairs wrap on both sides, right-aligned value | pass |
+| 7 | `more_label` | Inter 13, #87867F | drawn under the rows when present (checked on a scratch fixture with six deadlines: "+2 more") | pass |
+| 8 | Suggestions | the Decide / Chase row: label with accent detail (Inter 11 0.22em), Manrope 16 title, 5 apart, rows 14 / 16 padded with an inset 1 pt #30302E divider; `sub` Inter 13 #87867F; Add / Skip 52 x 44, 6 apart, primary + outline | checked on a scratch fixture with both suggestion kinds: same x, padding and divider as the rows card; Add / Skip at x 241–293 and 299–351, as Yes / No | pass |
+| 9 | Source line | Inter 11, 0.2em, capitals, #9C9A92 (the thread's source line); 12 below the last row, or under its own divider after suggestions | "STHYRA DESK · JUST NOW" band 670.0–678.7 at x 39.7, 18.6 above the card's bottom border (16 padding plus the line box under the capitals) | pass |
+| 10 | Connect / Not now | the day card's button row: 44 high, radius 8, 8 apart, sharing the row; ivory primary (Connect, opens the sheet) and outline (Not now, a server button through `AppModel.run`) | Connect x 39.0–191.0, Not now x 199.0–351.0, both 617.7–661.7 (44); 16.3 to the card's bottom border | pass |
+| 11 | New tokens | none: no new colour, font, size or radius | every style is an existing `ACEType` / `ACEColor` / `ACEMetrics` value; the connect sheet uses the Settings sheet's frame, the thread headline style and `fieldBox()` | pass |
+| 12 | Absent card | the design fixture has no `brief.desk` | `brief.png` (design) is unchanged; `DeskTests.testDesignHasNoDeskCard` | pass |
+
 ## All screens
 
 | # | Check | Result | Status |

@@ -26,6 +26,14 @@ public protocol ACEAPI: Sendable {
     func connectorTokens() async throws -> [ConnectorTokenInfo]
     /// `DELETE /api/connector/token/{id}`
     func revokeConnectorToken(id: String) async throws
+    /// `POST /api/desk/connect {code}`: the scanned text or a pasted key, sent once and kept nowhere.
+    func deskConnect(code: String) async throws -> ACEState
+    /// `GET /api/desk`
+    func deskStatus() async throws -> DeskInfo
+    /// `POST /api/desk/refresh`
+    func deskRefresh() async throws -> ACEState
+    /// `DELETE /api/desk`: forgets the key and the digest.
+    func deskDisconnect() async throws -> ACEState
 }
 
 extension ACEAPI {

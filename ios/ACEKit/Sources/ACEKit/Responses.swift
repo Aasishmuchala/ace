@@ -167,6 +167,41 @@ public struct StateResponse: Sendable, Hashable, Codable {
     public var state: ACEState
 }
 
+/// `GET /api/desk` body: the desk connection as Settings shows it. Nulls when not connected; never the key.
+public struct DeskInfo: Sendable, Hashable, Codable {
+    public var connected: Bool
+    /// `ok` or `key_off`; nil when not connected.
+    public var status: String?
+    public var deskName: String?
+    public var host: String?
+    /// The key's first 10 characters, the only part ever shown.
+    public var keyPrefix: String?
+    public var connectedAt: String?
+    public var lastOkAt: String?
+
+    public init(connected: Bool, status: String? = nil, deskName: String? = nil, host: String? = nil,
+                keyPrefix: String? = nil, connectedAt: String? = nil, lastOkAt: String? = nil) {
+        self.connected = connected
+        self.status = status
+        self.deskName = deskName
+        self.host = host
+        self.keyPrefix = keyPrefix
+        self.connectedAt = connectedAt
+        self.lastOkAt = lastOkAt
+    }
+
+    /// Not connected.
+    public static let notConnected = DeskInfo(connected: false)
+
+    enum CodingKeys: String, CodingKey {
+        case connected, status, host
+        case deskName = "desk_name"
+        case keyPrefix = "key_prefix"
+        case connectedAt = "connected_at"
+        case lastOkAt = "last_ok_at"
+    }
+}
+
 /// `GET /api/health` body.
 public struct Health: Sendable, Hashable, Codable {
     public var ok: Bool

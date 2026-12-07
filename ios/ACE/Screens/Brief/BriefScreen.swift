@@ -95,7 +95,8 @@ private struct BriefCountView: View {
     }
 }
 
-/// The scrolling cards, 12 apart: day, choices, close, then the Decide / Chase rows.
+/// The scrolling cards, 12 apart: day, choices, close, the Decide / Chase rows, then the desk card when the
+/// state has one.
 private struct BriefCardsView: View {
     let brief: Brief
 
@@ -113,7 +114,12 @@ private struct BriefCardsView: View {
             } else if brief.choices.isEmpty && brief.close == nil {
                 BriefEmptyRowsView()
             }
+            if let desk = brief.desk {
+                DeskCardView(desk: desk)
+                    .transition(.opacity)
+            }
         }
         .animation(.easeOut(duration: 0.22), value: brief.rows.map(\.itemID))
+        .animation(.easeOut(duration: 0.22), value: brief.desk == nil)
     }
 }
