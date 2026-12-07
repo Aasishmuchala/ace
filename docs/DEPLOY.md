@@ -31,7 +31,7 @@ Auth: sign-up is switched off; his one user was made by hand in the dashboard (T
 
 The production URL is the project's stable domain. The other alias, `https://ace-sthyra1.vercel.app`, and the per-deployment URLs sit behind Vercel login protection; the app and its checks use the URL above.
 
-Production environment variable names set: `ACE_STORE`, `ACE_ASSISTANT`, `ACE_MODEL`, `SUPABASE_URL`, `APNS_BUNDLE_ID`, `CRON_SECRET`. The `CRON_SECRET` value is kept only in Vercel and in `.secrets/ops` (untracked, mode 600).
+Production environment variable names set: `ACE_STORE`, `ACE_ASSISTANT`, `ACE_MODEL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (the public key above; the self-test signs its temporary users in with it), `APNS_BUNDLE_ID`, `CRON_SECRET`. The `CRON_SECRET` value is kept only in Vercel and in `.secrets/ops` (untracked, mode 600).
 
 Still to add by the owner (T18, as sensitive values): `ANTHROPIC_API_KEY`, `SUPABASE_SECRET_KEY`.
 
