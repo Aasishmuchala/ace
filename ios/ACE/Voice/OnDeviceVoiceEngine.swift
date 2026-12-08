@@ -15,15 +15,32 @@ enum VoicePath: Equatable {
     case recognizerUS
 }
 
-/// On-device speech for the composer. Audio stays on the phone: path (a) is the newer speech analysis API with an
+/// How the microphone is used.
+enum VoiceProfile: Equatable {
+    /// The composer's mic: record only, measurement mode, others ducked; the session is released after each run.
+    case dictation
+    /// Voice mode: the shared conversation session (`ConversationAudio`: play-and-record, voice chat, speaker,
+    /// Bluetooth hands-free), with voice processing (echo cancellation) on the input so ACE can listen while it
+    /// speaks. Voice mode releases the session when it ends.
+    case conversation
+}
+
+/// On-device speech for the composer and voice mode. Audio stays on the phone: path (a) is the newer speech analysis API with an
 /// installed model; (b) and (c) are `SFSpeechRecognizer` with `requiresOnDeviceRecognition`; when none of them
 /// works here the engine reports unavailable and the composer opens the keyboard (whose dictation key still works).
 ///
 /// Microphone and speech permission are asked inside the first `start()`, never at launch. A refusal makes the
 /// engine unavailable from then on.
 @MainActor
-final class OnDeviceVoiceEngine: VoiceEngine {
+final class OnDeviceVoiceEngine: ConversationEngine {
     static let indiaLocale = Locale(identifier: "en_IN")
+
+    let profile: VoiceProfile
+    /// Conversation: true until voice processing could not be switched on for a run (then the microphone stays
+    /// closed while ACE speaks). Dictation: always false.
+    private(set) var duplex: Bool
+    /// True while the system's microphone or speech permission prompt may be on screen.
+    private(set) var isAskingPermission = false
 
     /// Set after a refusal or when no recogniser works on this phone.
     private var unavailable = false
@@ -33,6 +50,11 @@ final class OnDeviceVoiceEngine: VoiceEngine {
 
     private lazy var recognizerIndia = SFSpeechRecognizer(locale: Locale(identifier: "en-IN"))
     private lazy var recognizerUS = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+
+    init(profile: VoiceProfile = .dictation) {
+        self.profile = profile
+        duplex = profile == .conversation
+    }
 
     /// Cheap and silent: reads the permission states and whether any on-device recogniser could exist.
     var isAvailable: Bool {
@@ -50,7 +72,9 @@ final class OnDeviceVoiceEngine: VoiceEngine {
     func start() -> AsyncStream<VoiceEvent> {
         run?.cancel()
         let (stream, continuation) = AsyncStream<VoiceEvent>.makeStream()
-        let run = VoiceRun(continuation: continuation)
+        let run = VoiceRun(continuation: continuation, profile: profile) { [weak self] on in
+            self?.duplex = on
+        }
         self.run = run
         continuation.onTermination = { [weak run] _ in
             Task { @MainActor in run?.cancel() }
@@ -63,8 +87,17 @@ final class OnDeviceVoiceEngine: VoiceEngine {
         run?.stop()
     }
 
+    /// Ends the run at once, without its last words: the microphone and the tap are gone when this returns.
+    func cancel() {
+        run?.cancel()
+        run = nil
+    }
+
     private func begin(_ run: VoiceRun) async {
-        guard await askPermissions() else {
+        isAskingPermission = true
+        let allowed = await askPermissions()
+        isAskingPermission = false
+        guard allowed else {
             voiceLog("permission refused")
             unavailable = true
             await run.finish()
@@ -186,6 +219,9 @@ final class VoiceRun {
     static let longest: Duration = .seconds(60)
 
     private let continuation: AsyncStream<VoiceEvent>.Continuation
+    private let profile: VoiceProfile
+    /// Told whether voice processing went on (conversation runs only).
+    private let onVoiceProcessing: (Bool) -> Void
     private let audio = AVAudioEngine()
     private let meter = VoiceMeterInput()
     private var level = VoiceLevel()
@@ -198,8 +234,11 @@ final class VoiceRun {
     private var lastActivity = ContinuousClock.now
     private(set) var isFinishing = false
 
-    init(continuation: AsyncStream<VoiceEvent>.Continuation) {
+    init(continuation: AsyncStream<VoiceEvent>.Continuation, profile: VoiceProfile = .dictation,
+         onVoiceProcessing: @escaping (Bool) -> Void = { _ in }) {
         self.continuation = continuation
+        self.profile = profile
+        self.onVoiceProcessing = onVoiceProcessing
     }
 
     /// The mic was tapped again: finish with what was heard.
@@ -224,6 +263,7 @@ final class VoiceRun {
         do {
             try activateSession()
             let input = audio.inputNode
+            if profile == .conversation { switchOnVoiceProcessing(input) }
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceRecognizerError.noAudioFormat }
             let feed = try await recognizer.start(inputFormat: format)
@@ -307,10 +347,31 @@ final class VoiceRun {
 
     private func activateSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
-        try session.setActive(true)
-        sessionActive = true
+        switch profile {
+        case .dictation:
+            try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+            try session.setActive(true)
+            sessionActive = true
+        case .conversation:
+            // Shared with speech output and kept between runs; voice mode releases it (`sessionActive` stays false).
+            try ConversationAudio.shared.activate()
+        }
         guard session.isInputAvailable else { throw VoiceRecognizerError.noAudioFormat }
+    }
+
+    /// Echo cancellation on the input, before the engine starts (it also changes the input's format). The output
+    /// side is wired through the main mixer, which voice processing needs. If it cannot be switched on, the run
+    /// still listens and the engine reports `duplex == false`.
+    private func switchOnVoiceProcessing(_ input: AVAudioInputNode) {
+        do {
+            if !input.isVoiceProcessingEnabled { try input.setVoiceProcessingEnabled(true) }
+            input.voiceProcessingOtherAudioDuckingConfiguration =
+                AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+            _ = audio.mainMixerNode
+            onVoiceProcessing(input.isVoiceProcessingEnabled)
+        } catch {
+            onVoiceProcessing(false)
+        }
     }
 
     /// A phone call or another app taking the audio: finish cleanly with what was heard.
