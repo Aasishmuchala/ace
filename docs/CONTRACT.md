@@ -535,8 +535,12 @@ A turn is **outside** from its start when the request carries `shared` (4.24), a
 3. Any unbroken run of more than 100 non-space characters becomes `[long]`.
 4. An email address becomes `[email]`.
 5. A GSTIN or a PAN (upper or lower case, a whole token) becomes `[tax id]`.
-6. A number run (an optional `+`, digits with at most two of space, bracket, dot or hyphen between them, not touching a letter, a comma-digit, a slash or a colon-digit) becomes `[number]` when it holds 10 digits or more, or 8 to 9 digits with a `+` or a separator. Left alone: `YYYY-MM-DD`, `D-M-Y` and `D.M.Y` dates, decimals with one or two places, amounts with commas, times.
-7. On a line that holds one of the words otp, one-time, one time, code, passcode, password, pin (any case, whole word), every stand-alone run of 4 to 8 digits becomes `[code]`.
+6. Number runs, in two steps (revised 2026-12-08, plan revision 3).
+   a. Found first and left exactly as they are; none of them can be part of a number run or of a code: a `YYYY-MM-DD` date, alone or followed by `T` or one space and a time (`2026-12-08T10:30:00Z`, `2026-12-08 10:30`); a `D-M-YYYY`, `D.M.YYYY`, `D/M/YYYY` or `D/M/YY` date; a time `h:mm` or `h:mm:ss`; an amount with commas (one to three digits, then one or more groups of a comma and two or three digits, then an optional decimal part of one or two places: `1,25,00,000`, `4,80,000.50`); a decimal with one or two places (`12500000.50`). Each stands clear of other digits: no digit directly before or after it; for an amount also no comma directly before or after it; for a decimal also no dot directly before it and no dot-digit directly after it.
+   b. In the rest, a number run (an optional `+`, an optional opening bracket, then digits with at most two of space, bracket, dot or hyphen between neighbouring digits) becomes `[number]` when it holds 10 digits or more, whatever it touches; or when it holds 8 to 9 digits with a `+` or a separator and does not touch a letter, a slash, a comma-digit or a colon-digit.
+7. On a line that holds one of the words otp, one-time, one time, code, passcode, password, pin (any case, whole word), every stand-alone run of 4 to 8 digits, and every stand-alone pair of three digits with one hyphen or one space between them (`482-913`, `482 913`), becomes `[code]`. Stand-alone: no letter, digit or underscore directly before or after it, and no part of it inside a shape of rule 6a.
+
+Known limits, accepted: digits that are not ASCII digits, an address written out in words ("ravi at x dot example"), and a number of 8 or 9 digits with no `+` and no separator are not masked.
 
 Vectors (input → output; "same" means unchanged):
 
@@ -569,6 +573,25 @@ Vectors (input → output; "same" means unchanged):
 | `Code 4821 expires at 10:30` | `Code [code] expires at 10:30` |
 | `Password reset requested on 2026-12-08` | same |
 | `Invoice 0042 overdue` | same |
+| `Ph: 9812345678/9812345679` | `Ph: [number]/[number]` |
+| `Call 9812345678,9812345679 today` | `Call [number],[number] today` |
+| `+91 98123 45678,+91 98123 45679` | `[number],[number]` |
+| `WhatsApp9812345678 or 9812345678x` | `WhatsApp[number] or [number]x` |
+| `At 10:30 9812345678 called` | `At 10:30 [number] called` |
+| `9812345678 10:30` | `[number] 10:30` |
+| `12:9812345678` | `12:[number]` |
+| `On 08/12/2026 9812345678` | `On 08/12/2026 [number]` |
+| `[08/12/26, 09:22:15] 98123 45678` | `[08/12/26, 09:22:15] [number]` |
+| `Total 1,25,00,000 9812345678` | `Total 1,25,00,000 [number]` |
+| `Paid 12500000.50 on 2026-12-08 10:30` | same |
+| `Order AB1234567890` | `Order AB[number]` |
+| `Desk 2345 6789/2 and seat 1234 5678A` | same |
+| `code:482913` | `code:[code]` |
+| `G-482913 is your verification code` | `G-[code] is your verification code` |
+| `WhatsApp code 482-913` | `WhatsApp code [code]` |
+| `Your OTP is 482 913.` | `Your OTP is [code].` |
+| `PIN 4821 sent at 10:30 on 08-12-2026, Rs 1,250.50` | `PIN [code] sent at 10:30 on 08-12-2026, Rs 1,250.50` |
+| `Use code SAVE2026 by 2026-12-31` | same |
 
 `cleanBody`: take the `text/plain` part; if there is none, the `text/html` part with `<style>`, `<script>` and `<head>` removed with their content, `<br>` as a line break, the end of `p`, `div`, `tr`, `li` and headings as a blank line, other tags removed, entities decoded (`&nbsp;` is a space). Then: stop at the first line that is `On … wrote:`, `-----Original Message-----`, a `From:` line directly followed by a `Sent:` line, or the signature mark `-- `; drop lines that start with `>`; trim each line's end; three or more line breaks become two; trim. Vectors:
 
