@@ -126,6 +126,27 @@ rows card) and `scripts/shots.sh brief empty` (not connected), on `ACE-T10` (390
 | 11 | New tokens | none: no new colour, font, size or radius | every style is an existing `ACEType` / `ACEColor` / `ACEMetrics` value; the connect sheet uses the Settings sheet's frame, the thread headline style and `fieldBox()` | pass |
 | 12 | Absent card | the design fixture has no `brief.desk` | `brief.png` (design) is unchanged; `DeskTests.testDesignHasNoDeskCard` | pass |
 
+## Voice mode (no design file; T46)
+
+Voice mode has no design file. It was checked against the tokens and against Thread, whose ground, glow, meter and
+buttons it reuses, on `VoiceModeTests/testScreenshot` (design fixture, `-ACEVoiceMode fake`, script "Call the bank",
+taken mid-utterance while listening) on `ACE-T40` (390 x 844, 3x). Values in points, absolute; colours sampled from
+the pixels.
+
+| # | Element | Token (from Thread or the named source) | Measured in the app | Status |
+|---|---|---|---|---|
+| 1 | Ground and glow | `GlowBackground(glow: .thread)`: #141413 with Thread's warm bottom glow (110% 45% at 50% 108%, .14) | #141413 sampled mid-screen; #271D19 at the bottom centre fading to #1C1816 at the corner, as Thread | pass |
+| 2 | Frame | the scaffold's 26 top (from the safe area), 22 sides, 18 bottom; no header or nav (full-screen cover) | state label x 22.3; meter 22.3–367.7; End pill bottom 790.7 (18 above the home-indicator inset) | pass |
+| 3 | State label (`voice.state`) | Inter 11, 0.22em, capitals (`ACEType.label`); accent #D97757 while listening, #9C9A92 for Thinking / ACE / Ended | "LISTENING" cap band 75.3–84.0 in #D97757 | pass |
+| 4 | Paragraph (`voice.text`) | Newsreader 400, 26, line-height 1.14, ivory (`ACEType.headline`, the thread headline); #B0AEA5 once ended; one paragraph, left-aligned, wraps | "Call the bank" band 374.0–395.0 at x 22.3, ivory | pass |
+| 5 | Meter (`voice.meter`) | the composer's 18-bar `LevelMeter`: 14 live bars 2 wide (5 to 28 high, accent, ivory at the loudest), 4-bar fading tail, 30 band | 18 bars spread 22.3–367.7, centred on 445.3; live bars #D97757, tail fading (#4F3227 sampled on the last) | pass |
+| 6 | Reply buttons | the thread's own `BlockButtonsView` (44 high, 6 apart, primary ivory / outline, device note under the block), 24 below the meter | the same view, unchanged; `UsedBlocks` shared with Thread | pass (by construction) |
+| 7 | End pill (`voice.end`) | clay: accent #D97757 capsule with the mic circle's glow (0 0 22px .45), Inter 14/500 ground-colour ink (`ACEType.buttonPrimary`), 44 high | x 129.0–261.0 (132 wide), y 747.0–790.7; fill #D97757 sampled | pass |
+| 8 | Talk (`thread.talk`) | the composer's 40 pt circle size with an 18 pt glyph (stroke 2); 1 pt #73726C ring (the open tick's) and ivory glyph so the accent mic stays first; 12 left of the mic; 44 x 56 tap target | drawn only where voice mode can listen (a phone, or the Debug fake); Thread's layout in the Simulator and on fixtures is unchanged | pass |
+| 9 | Tap targets | 44 | End 132 x 44; Talk 44 x 56; the rest of the screen is the `tap` target | pass |
+| 10 | VoiceOver | every control says its purpose | Talk "Talk", hint "Opens voice mode"; End "End", hint "Closes voice mode"; the meter "Level"; the state reads its word | pass |
+| 11 | New tokens | none: no new colour, font, size or radius | every style is an existing `ACEType` / `ACEColor` / `ACEMetrics` value; the pill's 132 width is the only new number | pass |
+
 ## All screens
 
 | # | Check | Result | Status |

@@ -2,7 +2,7 @@ import type { JSONOutputFormat } from '@anthropic-ai/sdk/resources/messages';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { AssistantReply, Block, REPLY_FAILURE_TEXT, type Button, type OpCall, type ReplyButton } from '../contract';
-import { chaseText, istDay, sourceLabel, waLink } from '../rules';
+import { chaseText, deviceCard, istDay, sourceLabel, waLink, type DeviceInput } from '../rules';
 import type { ItemRow, Store } from '../store/types';
 
 /**
@@ -71,6 +71,11 @@ export interface ReplyContext {
   now: Date;
   /** "Sthyra Desk · just now" (or the stored digest's age) when a desk tool returned data in this turn; else null. */
   deskSource?: string | null;
+  /**
+   * The device cards the turn's `device_action` calls made (4.15), as resolved inputs. The server draws them after the
+   * model's blocks and before any source block. None are drawn in a turn that read the desk (`deskSource` set).
+   */
+  device?: readonly DeviceInput[];
 }
 
 /** One model button to a wire button, or null when the server rules drop it. */
@@ -146,6 +151,11 @@ export async function buildBlocks(reply: AssistantReply, ctx: ReplyContext): Pro
     primarySeen = true;
   }
   if (buttons.length > 0) blocks.push({ type: 'buttons', buttons });
+
+  // The cards come from the server's own `deviceCard`, never from the model's reply.
+  if (!ctx.deskSource) {
+    for (const [n, input] of (ctx.device ?? []).entries()) blocks.push(...deviceCard(input, { n }).blocks);
+  }
 
   const cited: ItemRow[] = [];
   for (const id of new Set(reply.cite_item_ids)) {

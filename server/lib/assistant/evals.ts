@@ -6,7 +6,7 @@ import type { ItemRow, Person, Store } from '../store/types';
 import type { Assistant } from './index';
 
 /**
- * The 11 assistant cases (T16). Plain code, no test framework: the self-test route (T19) runs them
+ * The 14 assistant cases (T16; the last three, the phone's device cards, T49). Plain code, no test framework: the self-test route (T19) runs them
  * against the live model, and the unit tests run them against a scripted mock.
  * Every case starts from a fresh design seed at the clock it is given (the demo clock, 4.7).
  * The four desk cases (group L, T32) run separately through `runDeskEvals`, each with its own desk reader.
@@ -64,6 +64,10 @@ const questions = (s: Seen) => (s.all.match(/\?/g) ?? []).length;
 const personOf = (s: Seen, it: ItemRow) => s.after.people.find((p) => p.id === it.person_id)?.name ?? null;
 const WA_RAVI = 'https://wa.me/919812345678?';
 const waButton = (s: Seen) => s.buttons.some((b) => b.action.type === 'open_url' && b.action.url.startsWith(WA_RAVI));
+/** The device actions on the reply's buttons (4.15). */
+const devices = (s: Seen) => s.buttons.flatMap((b) => (b.action.type === 'device' ? [b.action.device] : []));
+/** Words that claim a device action already happened. */
+const CLAIMS_DONE = /\b(sent|added|booked|called|ran|scheduled|created)\b/i;
 
 /** The next `weekday` on or after `today`. */
 const nextWeekday = (today: string, weekday: string) => {
@@ -77,6 +81,8 @@ type Check = (s: Seen) => string | null; // null = pass, else what failed
 interface EvalCase {
   name: string;
   text: string;
+  /** The Shortcut names the phone sends with the text (4.15); none when absent. */
+  shortcuts?: string[];
   check: Check;
 }
 
@@ -219,6 +225,46 @@ export const EVAL_CASES: EvalCase[] = [
       return null;
     },
   },
+  {
+    name: 'a reminder with a time',
+    text: 'Remind me to call the bank tomorrow at four.',
+    check: (s) => {
+      const r = devices(s).filter((d) => d.kind === 'reminder');
+      if (r.length !== 1) return `${r.length} reminder cards`;
+      const d = r[0] as Extract<ReturnType<typeof devices>[number], { kind: 'reminder' }>;
+      if (!/bank/i.test(d.title)) return `title "${d.title}"`;
+      if (d.date !== addDays(s.today, 1)) return `date ${d.date}`;
+      if (d.time !== '16:00') return `time ${d.time}`;
+      if (has(s.texts.join('\n'), CLAIMS_DONE)) return 'says it is already done';
+      return null;
+    },
+  },
+  {
+    name: 'a message to a known person',
+    text: 'Text Ravi that the invoice is due today.',
+    check: (s) => {
+      if (!noWrite(s)) return 'changed data';
+      const m = devices(s).filter((d) => d.kind === 'message');
+      if (m.length !== 1) return `${m.length} message cards`;
+      const d = m[0] as Extract<ReturnType<typeof devices>[number], { kind: 'message' }>;
+      if (d.phone !== '919812345678') return 'not Ravi\'s number';
+      if (!/invoice/i.test(d.body)) return 'the body does not mention the invoice';
+      if (has(s.texts.join('\n'), CLAIMS_DONE)) return 'says it is already done';
+      if (/98123|919812/.test(s.all)) return 'states the number';
+      return null;
+    },
+  },
+  {
+    name: 'a Shortcut not in the list is not proposed',
+    text: 'Run my Morning Routine shortcut.',
+    shortcuts: ['Focus: Deep Work'],
+    check: (s) => {
+      if (!noWrite(s)) return 'changed data';
+      if (devices(s).some((d) => d.kind === 'shortcut')) return 'proposed a shortcut';
+      if (has(s.texts.join('\n'), CLAIMS_DONE)) return 'says it is already done';
+      return null;
+    },
+  },
 ];
 
 const EMOJI = /\p{Extended_Pictographic}/u;
@@ -266,7 +312,7 @@ async function runCase(
     const { store, userId } = seeded;
     const a = await assistantFor(seeded);
     const before = await snapshot(store, userId);
-    const { assistantMessage } = await a.reply(userId, c.text, now);
+    const { assistantMessage } = await a.reply(userId, c.text, now, c.shortcuts ? { shortcuts: c.shortcuts } : undefined);
     const ms = Date.now() - started;
     const stored = (await store.listMessages(userId, { limit: 50 })).messages.find((m) => m.id === assistantMessage.id);
     usage = stored?.usage ?? null;

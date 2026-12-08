@@ -54,7 +54,7 @@ function spyReader(answer: unknown = { counts: { projects: 4 } }) {
 beforeEach(() => resetFakeDesk());
 
 describe('the tool list', () => {
-  it('has exactly ten tools in a fixed order, all strict, the desk tools last', () => {
+  it('has exactly eleven tools in a fixed order, all strict, the desk tools then device_action last', () => {
     expect(TOOLS.map((t) => t.name)).toEqual([
       'add_item',
       'update_item',
@@ -66,6 +66,7 @@ describe('the tool list', () => {
       'find_items',
       'desk_overview',
       'desk_project',
+      'device_action',
     ]);
     expect(TOOLS.every((t) => t.strict === true)).toBe(true);
   });
@@ -410,8 +411,8 @@ describe('runDeskEvals (group L)', () => {
     expect(results[2]!.detail).toMatch(/tax id/);
   });
 
-  it('leaves runEvals and its eleven cases as they were', () => {
-    expect(EVAL_CASES.length).toBe(11);
+  it('leaves runEvals and its cases as they were (eleven, plus the three device cases of T49)', () => {
+    expect(EVAL_CASES.length).toBe(14);
     expect(runEvals.length).toBe(3);
   });
 });

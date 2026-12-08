@@ -174,7 +174,12 @@ final class SignInTests: XCTestCase {
         let app = launch(signUp: "confirm")
         create(app, email: newEmail, password: newPassword)
         XCTAssertTrue(app.descendants(matching: .any)["signin.wait"].waitForExistence(timeout: 5))
-        app.buttons["signin.mode"].tap()
+        // iOS's own "Save Password?" sheet can cover the button; answer it first, as the confirm test does.
+        dismissSavePassword(app)
+        let mode = app.buttons["signin.mode"]
+        let settled = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: mode)
+        wait(for: [settled], timeout: 10)
+        mode.tap()
         XCTAssertTrue(app.buttons["signin.submit"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["signin.headline"].label, "Your day, in one thread.")
         XCTAssertEqual(app.textFields["signin.email"].value as? String, newEmail, "email kept")

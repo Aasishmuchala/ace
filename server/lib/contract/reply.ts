@@ -40,6 +40,7 @@ export const ASSISTANT_TOOLS = [
   'find_items',
   'desk_overview',
   'desk_project',
+  'device_action',
 ] as const;
 
 export const ScheduleItemToolArgs = z.object({

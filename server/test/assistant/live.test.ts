@@ -18,7 +18,7 @@ const lastStored = async (store: Awaited<ReturnType<typeof setup>>['store']) => 
 };
 
 describe('request shape', () => {
-  it('sends the fixed fields: no thinking, no tool_choice, low effort, reply format, cached system, 10 strict tools', async () => {
+  it('sends the fixed fields: no thinking, no tool_choice, low effort, reply format, cached system, 11 strict tools', async () => {
     const t = await setup([final({ lines: ['Nothing waits on you.'] })]);
     await t.assistant.reply(U, 'Anything?', NOW);
     const req = t.requests[0]!;
@@ -30,7 +30,7 @@ describe('request shape', () => {
     expect(req.output_config?.format?.type).toBe('json_schema');
     expect(req.system).toEqual([{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }]);
     const tools = req.tools as { name: string; strict?: boolean }[];
-    expect(tools.map((x) => x.name)).toEqual(['add_item', 'update_item', 'schedule_item', 'close_item', 'hand_off', 'day_changed', 'set_person_phone', 'find_items', 'desk_overview', 'desk_project']);
+    expect(tools.map((x) => x.name)).toEqual(['add_item', 'update_item', 'schedule_item', 'close_item', 'hand_off', 'day_changed', 'set_person_phone', 'find_items', 'desk_overview', 'desk_project', 'device_action']);
     expect(tools.every((x) => x.strict === true)).toBe(true);
   });
 
