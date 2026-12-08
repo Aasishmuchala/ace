@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MailId } from './shapes';
 
 /** Final reply schema of the assistant (4.8), converted by the server into `Block[]`. */
 export const ReplyButton = z.object({
@@ -53,3 +54,8 @@ export const CloseItemToolArgs = z.object({
 });
 export const FindItemsToolArgs = z.object({ query: z.string(), include_closed: z.boolean() });
 export const DeskProjectToolArgs = z.object({ query: z.string().min(2).max(60) });
+
+/** Mail tool arguments (4.20, 4.21). Strict on both providers, no optional argument. */
+export const MailInboxToolArgs = z.object({ query: z.string().max(80) });
+export const MailReadToolArgs = z.object({ thread_id: MailId });
+export const MailReplyToolArgs = z.object({ thread_id: MailId, text: z.string().min(1).max(2000) });

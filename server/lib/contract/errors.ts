@@ -10,14 +10,24 @@ export const ERROR_STATUS = {
   bad_address: 400,
   unauthorized: 401,
   not_found: 404,
+  mail_not_connected: 409,
+  mail_auth: 409,
+  mail_scope: 409,
+  mail_api_off: 409,
+  mail_gone: 409,
+  mail_moved: 409,
+  mail_no_recipient: 409,
+  mail_send_off: 409,
   day_full: 409,
   needs_choice: 409,
   not_today: 409,
   desk_key_off: 409,
   desk_not_connected: 409,
   desk_busy: 429,
+  mail_busy: 429,
   server_error: 500,
   desk_unreachable: 502,
+  mail_unreachable: 502,
   desk_not_ready: 503,
   not_ready: 503,
 } as const;
@@ -36,6 +46,23 @@ export const DESK_MESSAGES = {
   desk_not_ready: 'The desk connection is not set up yet.',
   desk_not_connected: 'The desk is not connected.',
   not_found: 'Not on the desk.',
+} as const;
+
+/** Fixed mail sentences (4.18), shown by the app as they are. */
+export const MAIL_MESSAGES = {
+  mail_not_connected: 'Gmail is not connected. Connect it in Settings.',
+  mail_auth: 'Gmail is disconnected. Connect it again in Settings.',
+  mail_scope: 'Gmail did not allow this. Connect it again and allow both boxes.',
+  mail_api_off: 'The Gmail API is off in your Google project. Turn it on, then try again.',
+  mail_busy: 'Gmail is busy. Try again in a minute.',
+  mail_unreachable: 'Gmail did not answer. Try again.',
+  mail_gone: 'That draft is gone. If it was sent, it is in Sent in Gmail.',
+  mail_moved: 'That thread has a new message. Open the reply again.',
+  mail_no_recipient: 'That mail has no one to reply to.',
+  mail_send_off: 'Sending from ACE is off. The draft is in Gmail.',
+  not_found: 'That mail is no longer there.',
+  ticket_bad: 'That send is not valid.',
+  ticket_old: 'That send ran out of time. Open the reply again.',
 } as const;
 
 /** Fixed `not_ready` sentences (4.13). */

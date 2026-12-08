@@ -58,7 +58,30 @@ const DeviceActionMember = z.object({
   then: OpCall.nullable(),
 });
 
-export const Action = z.union([OpAction, ReplyAction, OpenUrlAction, NavigateAction, DeviceActionMember]);
+/* ---- Mail reply (4.21) ---- */
+
+/** A Gmail thread or message id (4.20). */
+export const MailId = z.string().regex(/^[0-9a-f]{8,32}$/);
+/** The card's action; it holds no address. */
+export const MailReplyAction = z.object({
+  type: z.literal('mail_reply'),
+  thread_id: MailId,
+  to_name: z.string().min(1).max(40),
+  subject: z.string().min(1).max(200),
+  body: z.string().min(1).max(2000),
+  others: z.number().int().min(0).max(50),
+  send: z.boolean(),
+});
+export type MailReplyAction = z.infer<typeof MailReplyAction>;
+
+export const Action = z.union([
+  OpAction,
+  ReplyAction,
+  OpenUrlAction,
+  NavigateAction,
+  DeviceActionMember,
+  MailReplyAction,
+]);
 export type Action = z.infer<typeof Action>;
 
 export const Button = z.object({
