@@ -4,6 +4,7 @@ import { toMessage } from '../http';
 import type { InboxResult } from '../mail';
 import { deviceCard, mailReplyCard } from '../rules';
 import { getStore } from '../store';
+import { sharedBlock, sharedStored, sharedTitle } from '../mail/shared';
 import type { Assistant } from './index';
 import { gmailAccess, MAIL_SOURCE, newMailTurn, runTool, type MailAccess, type ToolEnv, type ToolOutcome } from './live';
 
@@ -72,9 +73,15 @@ async function stubMail(env: ToolEnv, ask: { index: number; text: string } | nul
   return [{ type: 'text', text: READY }, ...mailReplyCard(card).blocks, source];
 }
 
+/* ---- Shared text (T67, 4.24): one item filed through the fence, the turn outside from its start ---- */
+
+/** The stub's item for shared text: `Read: {masked title}`, at most 140 characters. */
+export const stubSharedTitle = (title: string): string => `Read: ${sharedTitle(title)}`.slice(0, 140).trimEnd();
+
 /**
  * Offline assistant: answers "what mail is waiting?" and "reply to the first mail" with his Gmail (T64), files every
- * other line as a task, answers questions with a fixed line, draws a reminder card for "remind me to".
+ * other line as a task, answers questions with a fixed line, draws a reminder card for "remind me to". With shared
+ * text (4.24) it files one `do` item `Read: {masked title}` through the live fence and answers "Filed.".
  * `mail` is injected by tests; the default is T63's reader and resolver.
  */
 export function createStubAssistant(mail: MailAccess = gmailAccess): Assistant {
@@ -82,13 +89,20 @@ export function createStubAssistant(mail: MailAccess = gmailAccess): Assistant {
     async reply(userId, text, now, opts = {}) {
       const store = getStore();
       const at = now.toISOString();
-      const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: at });
+      // with shared text: his words and the note; the shared text itself is never stored
+      const stored = opts.shared === undefined ? text : sharedStored(text, sharedBlock(opts.shared).note);
+      const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text: stored }], created_at: at });
 
       let blocks: Block[];
-      const mailTurn = newMailTurn();
+      // shared text makes the turn outside from its start (4.22), as on the live path
+      const mailTurn = newMailTurn(opts.shared !== undefined);
       const mailReply = stubMailReply(text);
       const reminder = stubReminderTitle(text);
-      if (mailReply !== null || isStubMailQuestion(text)) {
+      if (opts.shared !== undefined) {
+        const env: ToolEnv = { store, domain: getDomain(), userId, now, mailToken: opts.mailToken ?? null, mail, mailTurn };
+        const out = await runTool(env, 'add_item', { kind: 'do', title: stubSharedTitle(opts.shared.title) });
+        blocks = [{ type: 'text', text: out.ok && !out.isError ? 'Filed.' : REPLY_FAILURE_TEXT }];
+      } else if (mailReply !== null || isStubMailQuestion(text)) {
         const env: ToolEnv = { store, domain: getDomain(), userId, now, mailToken: opts.mailToken ?? null, mail, mailTurn };
         blocks = await stubMail(env, mailReply);
       } else if (reminder !== null) {

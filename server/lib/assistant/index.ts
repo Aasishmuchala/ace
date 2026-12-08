@@ -1,5 +1,6 @@
-import type { Message } from '../contract';
+import type { Message, SharedText } from '../contract';
 import { assistantMode, toMessage } from '../http';
+import { sharedBlock, sharedStored } from '../mail/shared';
 import { addDays, istDay } from '../rules';
 import { getStore } from '../store';
 import type { Store } from '../store/types';
@@ -7,13 +8,19 @@ import { liveAssistant } from './live';
 import { stubAssistant } from './stub';
 
 /**
- * What the phone sent with his text besides it: the names of his Shortcuts ACE may run (4.15), and the Google token
- * it lent with this request (`x-ace-mail`, 4.18), used for this turn's mail tools only and never kept.
+ * What the phone sent with his text besides it: the names of his Shortcuts ACE may run (4.15), the Google token
+ * it lent with this request (`x-ace-mail`, 4.18), used for this turn's mail tools only and never kept, and the text
+ * he shared from another app (4.24), which reaches the model masked in a `<shared>` block and is never stored.
  */
 export interface TurnOptions {
   shortcuts?: string[];
   mailToken?: string | null;
+  shared?: SharedText;
 }
+
+/** His message as every assistant stores it: his text, and with shared text the note line of 4.24 (never the text). */
+export const storedText = (text: string, opts: TurnOptions = {}): string =>
+  opts.shared === undefined ? text : sharedStored(text, sharedBlock(opts.shared).note);
 
 export interface TurnAnswer {
   userMessage: Message;
@@ -83,7 +90,7 @@ export function withDailyCap(inner: Assistant, storeOf: () => Store = getStore, 
     async reply(userId, text, now, opts) {
       const store = storeOf();
       if (!(await dailyCapReached(store, userId, now, cap))) return inner.reply(userId, text, now, opts);
-      return storeFixedReply(store, userId, text, now, DAILY_CAP_TEXT, 'DailyCap');
+      return storeFixedReply(store, userId, storedText(text, opts), now, DAILY_CAP_TEXT, 'DailyCap');
     },
   };
 }
@@ -94,7 +101,7 @@ export const NOT_CONNECTED_TEXT = 'The assistant is not connected. Connect ChatG
 /** `ACE_ASSISTANT=live` with no `ANTHROPIC_API_KEY`: stores his message and the fixed reply, with no model call. */
 export function notConnectedAssistant(storeOf: () => Store = getStore): Assistant {
   return {
-    reply: (userId, text, now) => storeFixedReply(storeOf(), userId, text, now, NOT_CONNECTED_TEXT, 'NotConnected'),
+    reply: (userId, text, now, opts) => storeFixedReply(storeOf(), userId, storedText(text, opts), now, NOT_CONNECTED_TEXT, 'NotConnected'),
   };
 }
 

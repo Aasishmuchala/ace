@@ -19,6 +19,7 @@ import { ApiError, storeMode, toMessage } from '../http';
 import { getStore } from '../store';
 import type { Store } from '../store/types';
 import { dailyCapReached, dailyTurns, DAILY_CAP_TEXT, storeFixedReply } from './index';
+import { SHARED_BLANK_TEXT, sharedBlank, sharedBlock, sharedInput, sharedStored } from '../mail/shared';
 import type { DeviceInput } from '../rules';
 import {
   gmailAccess,
@@ -55,6 +56,8 @@ const MAX_TURN_CHARS = 20_000;
 const MAX_BODY_CHARS = 400_000;
 /** Tool log entries kept in a turn's notes (and so in its stored usage). */
 const MAX_TOOL_LOG = 60;
+/** The longest note of shared text (4.24) the notes accept: a title of 80 characters, masked, and its frame. */
+const SHARED_NOTE_MAX = 300;
 
 export const TURN_INVALID_TEXT = 'That turn is not valid.';
 export const TURN_EXPIRED_TEXT = 'That turn ran out of time.';
@@ -122,6 +125,11 @@ const TurnNotes = z.object({
       auth: z.boolean(),
     })
     .strict(),
+  /**
+   * Shared text (4.24): the note stored as the second line of his message (`[Shared: {masked title}, {n} lines]`),
+   * or null. Never the shared text: that travels only inside `request_body`, masked. The outside flag is `mail.outside`.
+   */
+  shared: z.string().max(SHARED_NOTE_MAX).nullable(),
 });
 type TurnNotes = z.infer<typeof TurnNotes>;
 
@@ -262,7 +270,9 @@ async function finish(
     provider: 'chatgpt',
     ...(error ? { error } : {}),
   };
-  const userMessage = await ctx.store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text: p.text }], created_at: clock.toISOString() });
+  // with shared text, his words and the note (4.24); the shared text itself is never stored
+  const text = p.notes.shared === null ? p.text : sharedStored(p.text, p.notes.shared);
+  const userMessage = await ctx.store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: clock.toISOString() });
   // Always after his message.
   const at = new Date(clock.getTime() + Math.max(1, ms)).toISOString();
   const assistantMessage = await ctx.store.insertMessage(userId, { role: 'assistant', origin: 'chat', blocks, usage, created_at: at });
@@ -309,16 +319,21 @@ const safeCode = (c: unknown): string | null => (typeof c === 'string' && /^[A-Z
 export async function startTurn(userId: string, req: RelayStartRequest, now: Date, deps: RelayDeps = {}, mailToken: string | null = null): Promise<RelayStep> {
   const ctx = resolve(deps);
   if (req.text.trim() === '') throw new ApiError('bad_request', 'Say something first.');
+  if (req.shared !== undefined && sharedBlank(req.shared)) throw new ApiError('bad_request', SHARED_BLANK_TEXT);
+  // Shared text (4.24): the masked block goes into the first request body only; the notes keep the note and the
+  // turn starts outside (4.22), so every later step is fenced as a turn that read mail.
+  const shared = req.shared === undefined ? null : sharedBlock(req.shared);
   await ctx.domain.ensureRollover(userId, now);
   if (await dailyCapReached(ctx.store, userId, now, ctx.cap)) {
-    const { userMessage, assistantMessage } = await storeFixedReply(ctx.store, userId, req.text, now, DAILY_CAP_TEXT, 'DailyCap');
+    const stored = shared === null ? req.text : sharedStored(req.text, shared.note);
+    const { userMessage, assistantMessage } = await storeFixedReply(ctx.store, userId, stored, now, DAILY_CAP_TEXT, 'DailyCap');
     return done(ctx, userId, now, userMessage, assistantMessage, null, null);
   }
 
   const shortcuts = req.shortcuts ?? [];
   // the state says whether a token came with this request; the token itself goes nowhere from here
   const { history, stateText } = await prepareTurn(ctx.store, ctx.domain, userId, now, shortcuts, mailToken !== null);
-  const input = inputFromMessages(turnMessages(history, stateText, req.text));
+  const input = inputFromMessages(turnMessages(history, stateText, shared === null ? req.text : sharedInput(req.text, shared.block)));
   const model = req.model ?? defaultModel();
   const began = ctx.realNow();
   const p: TurnPayload = {
@@ -342,7 +357,8 @@ export async function startTurn(userId: string, req: RelayStartRequest, now: Dat
       device: [],
       shortcuts,
       fallback: false,
-      mail: newMailTurn(),
+      mail: newMailTurn(shared !== null),
+      shared: shared === null ? null : shared.note,
     },
   };
   return issue(ctx, p, requestBodyFor(model, input), userId, now);
