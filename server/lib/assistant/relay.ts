@@ -232,6 +232,9 @@ export function relayErrorFor(code: string | null, httpStatus: number | null): R
   return 'failed';
 }
 
+/** Codes that mean OpenAI refused the reply format: the step is issued once more with the schema in `instructions`. */
+const FORMAT_REFUSALS = new Set(['subscription_sharing_unsupported_capability', 'invalid_json_schema']);
+
 /** A code fit to store: what the phone sent, when it looks like a code; nothing else of its text is kept. */
 const safeCode = (c: unknown): string | null => (typeof c === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(c) ? c : null);
 
@@ -318,7 +321,7 @@ export async function continueTurn(userId: string, req: RelayContinueRequest, no
 
   /** A reported failure: the reply-format fallback once (inside the limit), else the sentence of rule 9. */
   const failed = (code: string | null, httpStatus: number | null, stop: string | null) => {
-    if (code === 'subscription_sharing_unsupported_capability' && !p.notes.fallback && p.step < MAX_CALLS) {
+    if (code !== null && FORMAT_REFUSALS.has(code) && !p.notes.fallback && p.step < MAX_CALLS) {
       next.notes.fallback = true;
       return issue(ctx, next, requestBodyFor(p.model, sentInput, { schemaInInstructions: true }), userId, now);
     }

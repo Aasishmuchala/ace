@@ -419,6 +419,44 @@ describe('rule 9: failure text by the reported code', () => {
   });
 });
 
+describe('invalid_json_schema (a refused reply schema) takes the same fallback', () => {
+  it('exactly one retry, without text and with the schema in instructions; a second refusal fails', async () => {
+    const t = await setup();
+    const s1 = await t.start('Hello');
+    const s2 = await t.next(s1, transport(400, 'invalid_json_schema'));
+    const b2 = body(s2);
+    expect(b2).not.toHaveProperty('text');
+    expect(b2.input).toEqual(body(s1).input);
+    expect(b2.instructions.startsWith(SYSTEM_PROMPT)).toBe(true);
+    expect(b2.instructions).toContain('Your final answer is one JSON object matching this schema:');
+    expect(b2.instructions).toContain('"cite_item_ids"');
+    if (s2.done) throw new Error();
+    expect(openTurn(s2.turn, SECRET)!.step).toBe(2);
+    const d = doneOf(await t.next(s2, transport(400, 'invalid_json_schema')));
+    expect(d.relay_error).toBe('failed');
+    expect(d.assistant_message.blocks).toEqual([{ type: 'text', text: REPLY_FAILURE_TEXT }]);
+    expect((await t.lastUsage()).error).toBe('invalid_json_schema');
+  });
+
+  it('inside response.failed it also retries once', async () => {
+    const t = await setup();
+    const s2 = await t.next(await t.start('Hello'), ev(failedEvent('invalid_json_schema')));
+    expect(s2.done).toBe(false);
+    expect(body(s2)).not.toHaveProperty('text');
+  });
+
+  it('on step 5 it ends as failed with no sixth request', async () => {
+    const t = await setup();
+    let s = await t.start('Look around');
+    for (let i = 0; i < 4; i++) s = await t.next(s, calls(fcall('find_items', { query: 'x', include_closed: false })));
+    if (s.done) throw new Error();
+    expect(openTurn(s.turn, SECRET)!.step).toBe(5);
+    const d = doneOf(await t.next(s, transport(400, 'invalid_json_schema')));
+    expect(d.relay_error).toBe('failed');
+    expect((await t.lastUsage()).error).toBe('invalid_json_schema');
+  });
+});
+
 /* ---- What the model said ---- */
 
 describe('reading the answer', () => {

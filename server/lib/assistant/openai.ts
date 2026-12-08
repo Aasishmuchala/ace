@@ -124,11 +124,28 @@ export function inputFromMessages(messages: MessageParam[]): InputMessage[] {
   }));
 }
 
-/** The reply schema as `text.format`: the same zod schema as the Claude path's `output_config.format`. */
-export const REPLY_TEXT_FORMAT = { type: 'json_schema', name: REPLY_FORMAT_NAME, schema: REPLY_FORMAT.schema, strict: true } as const;
+/**
+ * A copy of a JSON schema where every node with an all-string `enum` and no `type` gains `type: "string"`, at any
+ * depth (OpenAI's strict mode refuses a node without `type`). The input is not changed.
+ */
+export function withEnumTypes(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(withEnumTypes);
+  if (node === null || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node as Record<string, unknown>)) out[k] = k === 'enum' ? v : withEnumTypes(v);
+  const e = out.enum;
+  if (!('type' in out) && Array.isArray(e) && e.length > 0 && e.every((x) => typeof x === 'string')) return { type: 'string', ...out };
+  return out;
+}
+
+/** The reply schema as OpenAI gets it: the same zod schema as the Claude path's `output_config.format`, enums typed. */
+export const OPENAI_REPLY_SCHEMA = withEnumTypes(REPLY_FORMAT.schema) as Record<string, unknown>;
+
+/** The reply schema as `text.format`. */
+export const REPLY_TEXT_FORMAT = { type: 'json_schema', name: REPLY_FORMAT_NAME, schema: OPENAI_REPLY_SCHEMA, strict: true } as const;
 
 /** The fallback line when OpenAI refuses `text.format`: the schema is stated in `instructions` instead. */
-export const SCHEMA_IN_INSTRUCTIONS = `\n\nYour final answer is one JSON object matching this schema: ${JSON.stringify(REPLY_FORMAT.schema)}`;
+export const SCHEMA_IN_INSTRUCTIONS = `\n\nYour final answer is one JSON object matching this schema: ${JSON.stringify(OPENAI_REPLY_SCHEMA)}`;
 
 export interface RequestOptions {
   /** Leave `text` out and state the schema in `instructions` (after `subscription_sharing_unsupported_capability`). */

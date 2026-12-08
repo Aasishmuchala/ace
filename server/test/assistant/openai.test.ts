@@ -4,6 +4,7 @@ import {
   FORBIDDEN_FIELDS,
   inputFromMessages,
   OPENAI_DEFAULT_MODEL,
+  OPENAI_REPLY_SCHEMA,
   readResponse,
   REPLY_FORMAT_NAME,
   requestBodyFor,
@@ -53,7 +54,40 @@ describe('the request body', () => {
 
   it('the reply format is a strict json_schema from the same zod schema as the Claude path', () => {
     const b = requestBodyFor('gpt-6.2-sol', input) as { text: { format: Record<string, unknown> } };
-    expect(b.text.format).toEqual({ type: 'json_schema', name: REPLY_FORMAT_NAME, schema: REPLY_FORMAT.schema, strict: true });
+    expect(b.text.format).toEqual({ type: 'json_schema', name: REPLY_FORMAT_NAME, schema: OPENAI_REPLY_SCHEMA, strict: true });
+  });
+
+  it('every reply-schema node with an enum has a type, and the schema is otherwise the Claude one', () => {
+    const b = requestBodyFor('gpt-6.2-sol', input) as { text: { format: { schema: unknown } } };
+    const nodes: Record<string, unknown>[] = [];
+    const walk = (n: unknown) => {
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (n === null || typeof n !== 'object') return;
+      nodes.push(n as Record<string, unknown>);
+      Object.values(n).forEach(walk);
+    };
+    walk(b.text.format.schema);
+    const withEnum = nodes.filter((n) => 'enum' in n);
+    expect(withEnum.length).toBe(4); // style, kind, and the anyOf branches of op and screen
+    for (const n of withEnum) expect(n.type).toBe('string');
+    // removing exactly the added types gives back the Claude schema
+    const strip = (n: unknown, orig: unknown): unknown => {
+      if (Array.isArray(n)) return n.map((x, i) => strip(x, (orig as unknown[])[i]));
+      if (n === null || typeof n !== 'object') return n;
+      const o = orig as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(n)) if (!(k === 'type' && !('type' in o))) out[k] = strip(v, o[k]);
+      return out;
+    };
+    expect(strip(b.text.format.schema, REPLY_FORMAT.schema)).toEqual(REPLY_FORMAT.schema);
+  });
+
+  it('building requests leaves REPLY_FORMAT.schema (the Claude path) unchanged', () => {
+    const before = JSON.stringify(REPLY_FORMAT);
+    requestBodyFor('gpt-6.2-sol', input);
+    requestBodyFor('gpt-6.2-sol', input, { schemaInInstructions: true });
+    expect(JSON.stringify(REPLY_FORMAT)).toBe(before);
+    expect(before).not.toContain('"type":"string","enum"');
   });
 
   it('the fallback leaves text out and states the schema in instructions after the prompt', () => {
@@ -61,7 +95,7 @@ describe('the request body', () => {
     expect(b).not.toHaveProperty('text');
     const ins = b.instructions as string;
     expect(ins.startsWith(SYSTEM_PROMPT)).toBe(true);
-    expect(ins.slice(SYSTEM_PROMPT.length)).toBe(`\n\nYour final answer is one JSON object matching this schema: ${JSON.stringify(REPLY_FORMAT.schema)}`);
+    expect(ins.slice(SYSTEM_PROMPT.length)).toBe(`\n\nYour final answer is one JSON object matching this schema: ${JSON.stringify(OPENAI_REPLY_SCHEMA)}`);
   });
 
   it('is the same bytes for the same input (only input changes between steps)', () => {
