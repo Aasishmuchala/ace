@@ -252,10 +252,11 @@ final class MailReplyTests: XCTestCase {
         XCTAssertTrue(element(app, "mail.reply.sheet").waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["thread.device.note.\(cardID(Self.t1, words))"].exists, "not recorded as sent")
 
-        // The card's next sheet opens with the caution above its buttons, and makes nothing by itself.
+        // The card's next sheet opens with the caution above its buttons, and makes nothing by itself. The thread's
+        // last message is now his own reply (it did go out), so the sheet shows that mail's recipient.
         try await mode("ok")
         reach(app, review).tap()
-        waitForThread(app, to: Self.arun)
+        waitForThread(app, to: "arun@renderfarm.example")
         XCTAssertTrue(waitForNote(app, Self.maybeSent, timeout: 5), "note: \(noteText(app))")
         XCTAssertTrue(app.buttons["mail.reply.send"].isEnabled)
         let after = try await googleLog()
