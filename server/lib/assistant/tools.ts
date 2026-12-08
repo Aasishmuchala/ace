@@ -6,7 +6,7 @@ import type { Tool } from '@anthropic-ai/sdk/resources/messages';
  *
  * Strict-schema budget per request (structured outputs docs): at most 20 strict tools, 24 optional
  * parameters and 16 union-typed parameters across every strict schema, the reply schema included.
- * Used now: 10 tools, 12 optional (add_item 6, update_item 6), 6 unions (all in the reply schema).
+ * Used now: 11 tools, 18 optional (add_item 6, update_item 6, device_action 6), 6 unions (all in the reply schema).
  * Numeric and length limits are not allowed in strict schemas, so they are stated in the descriptions
  * and enforced by zod in `live.ts`.
  */
@@ -170,6 +170,35 @@ export const TOOLS: Tool[] = [
         query: { type: 'string', description: 'A project code ("STH-26-015") or part of a project or client name ("Banyan").' },
       },
       required: ['query'],
+      additionalProperties: false,
+    },
+    strict: true,
+  },
+  // Tool 11 (T49, 4.15): proposes one action on his iPhone. The server draws the card; nothing happens until he taps.
+  {
+    name: 'device_action',
+    description:
+      'Put one button on his screen for an action on his iPhone. Nothing happens until he taps it: nothing is added, sent, called or run by this tool. ' +
+      'kind "reminder" (needs title; date and time optional, a time only with a date), "calendar_block" (needs title, date and time; minutes 5 to 480, default 30), "mail" (title is the subject, text the body; he picks the recipient in Mail), ' +
+      '"message" or "whatsapp" (needs text, at most 1000 characters; person_name picks the number), "call" (needs person_name of someone with a number), "map" (title is the place), "shortcut" (title must be a name on the shortcuts line of the state). ' +
+      'item_id only for message, whatsapp or call about an open chase. At most two in one turn, and none in a turn that read Sthyra Desk. ' +
+      'Errors: missing_field, bad_request, not_found (no person by that name), no_phone, unknown_shortcut, too_many, desk_turn. The result shows what the card says; it never holds a phone number or address.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['reminder', 'calendar_block', 'mail', 'message', 'whatsapp', 'call', 'map', 'shortcut'] },
+        title: {
+          type: 'string',
+          description: '1 to 120 characters. The reminder or event title, the mail subject, the place, or the Shortcut\'s name. For message, whatsapp and call: a two-word topic.',
+        },
+        text: { type: 'string', description: 'At most 1000 characters. The mail or message body, the reminder\'s notes, or the Shortcut\'s input.' },
+        person_name: { type: 'string', description: 'First name as he said it, for message, whatsapp or call. Never a number.' },
+        date: { type: 'string', format: 'date', description: 'YYYY-MM-DD (IST), taken from the dates list in the state.' },
+        time: { type: 'string', description: '24-hour HH:MM, for example "16:00". Only with a date.' },
+        minutes: { type: 'integer', description: 'calendar_block only: whole minutes, 5 to 480.' },
+        item_id: { type: 'string', description: 'An open chase id from the state, for message, whatsapp or call about it.' },
+      },
+      required: ['kind', 'title'],
       additionalProperties: false,
     },
     strict: true,

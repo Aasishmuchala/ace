@@ -10,22 +10,25 @@ import type {
 import { z } from 'zod';
 import {
   AddItemArgs,
+  ClockTime,
   CloseItemToolArgs,
+  Day,
   DayChangedArgs,
   FindItemsToolArgs,
   HandOffArgs,
   Id,
+  PersonName,
   ScheduleItemToolArgs,
   SetPersonPhoneArgs,
   UpdateItemArgs,
-  type Block,
+  Block,
 } from '../contract';
 import type { Domain } from '../domain';
 import { getDomain } from '../domain/instance';
 import { getState } from '../domain/state';
 import { deskReader, type DeskReader } from '../desk';
 import { logToolFailure, toMessage } from '../http';
-import { istDay } from '../rules';
+import { DEVICE_TOOL_KINDS, deviceCard, istDay, matchShortcut, PERSON_KINDS, shortcutShown, type DeviceInput } from '../rules';
 import { getStore } from '../store';
 import type { Store, StoredMessage } from '../store/types';
 import type { Assistant } from './index';
@@ -91,9 +94,9 @@ export interface ToolEnv {
   /** The only way to the desk. Optional so item-tool tests need not pass one; a missing reader answers desk_not_connected. */
   desk?: DeskReader;
   deskTurn?: DeskTurn;
-  /** Device cards made in this turn (4.15). T49 fills it; the relay carries it between steps in the turn's notes. */
-  device?: unknown[];
-  /** The names of his Shortcuts ACE may run, as the phone sent them (4.14). T49 reads it. */
+  /** Device cards made in this turn (4.15), as resolved inputs; the relay carries them between steps in the turn's notes. */
+  device?: DeviceInput[];
+  /** The names of his Shortcuts ACE may run, as the phone sent them (4.14). */
   shortcuts?: string[];
 }
 
@@ -113,6 +116,19 @@ const ARGS = {
   find_items: FindItemsToolArgs.strict(),
   desk_overview: z.object({}).strict(),
   desk_project: z.object({ query: z.string() }).strict(),
+  // 4.15: every limit of the tool; the needs of each kind are checked in `deviceAction`
+  device_action: z
+    .object({
+      kind: z.enum(DEVICE_TOOL_KINDS),
+      title: z.string().min(1).max(120),
+      text: z.string().max(1000).optional(),
+      person_name: PersonName.optional(),
+      date: Day.optional(),
+      time: ClockTime.optional(),
+      minutes: z.number().int().min(5).max(480).optional(),
+      item_id: Id.optional(),
+    })
+    .strict(),
 };
 
 async function runOp(env: ToolEnv, op: string, args: unknown): Promise<ToolOutcome> {
@@ -179,6 +195,80 @@ async function deskTool(env: ToolEnv, read: (desk: DeskReader) => Promise<unknow
   return { ok: true, result };
 }
 
+/* ---- device_action (4.15): the server resolves the call and draws the card; the model never writes one ---- */
+
+/** Device cards allowed in one turn; the third call gets `too_many`. */
+export const MAX_DEVICE_CARDS = 2;
+
+const refuse = (error: string, message: string, details?: Record<string, unknown>): ToolOutcome => ({
+  ok: false,
+  error,
+  message,
+  ...(details ? { details } : {}),
+});
+
+/**
+ * One device card: checks the needs of the kind, resolves the person (the number comes from his people and never
+ * goes back to the model), the open chase and the Shortcut's stored spelling, then keeps the resolved input in the
+ * turn. The result is what the card shows.
+ */
+async function deviceAction(env: ToolEnv, a: z.infer<(typeof ARGS)['device_action']>): Promise<ToolOutcome> {
+  const title = a.title.trim();
+  const text = a.text !== undefined && a.text.trim() !== '' ? a.text : null;
+  const forPerson = PERSON_KINDS.includes(a.kind);
+  if (title === '') return refuse('missing_field', 'A title is needed.');
+  if (a.kind === 'calendar_block' && (a.date === undefined || a.time === undefined)) return refuse('missing_field', 'A calendar block needs a date and a time.');
+  if ((a.kind === 'message' || a.kind === 'whatsapp') && text === null) return refuse('missing_field', 'A message needs its text.');
+  if (a.kind === 'call' && a.person_name === undefined) return refuse('missing_field', 'A call needs the person.');
+  if (a.time !== undefined && a.date === undefined) return refuse('bad_request', 'A time needs a date.');
+  if (a.item_id !== undefined && !forPerson) return refuse('bad_request', 'item_id is only for message, whatsapp or call.');
+
+  let person: DeviceInput['person'] = null;
+  if (forPerson && a.person_name !== undefined) {
+    const want = a.person_name.trim().toLowerCase();
+    const found = (await env.store.listPeople(env.userId)).find((p) => p.name.trim().toLowerCase() === want);
+    if (!found) return refuse('not_found', 'There is no person by that name.');
+    person = { name: found.name, phone: found.phone_e164 };
+  }
+  if (a.kind === 'call' && person?.phone == null) return refuse('no_phone', 'There is no number for that person.');
+
+  let chaseItemId: string | null = null;
+  if (a.item_id !== undefined) {
+    const item = await env.store.getItem(env.userId, a.item_id);
+    if (!item || item.kind !== 'chase' || item.status !== 'open') return refuse('bad_request', 'That item is not an open chase.');
+    chaseItemId = item.id;
+  }
+
+  let name = title;
+  if (a.kind === 'shortcut') {
+    const names = env.shortcuts ?? [];
+    const stored = matchShortcut(title, names);
+    if (stored === null) {
+      const list = names.map(shortcutShown).filter((n) => n !== '');
+      return refuse('unknown_shortcut', 'That Shortcut is not on his list.', { shortcuts: list });
+    }
+    name = stored;
+  }
+
+  const dated = a.kind === 'reminder' || a.kind === 'calendar_block';
+  const input: DeviceInput = {
+    kind: a.kind,
+    title: name,
+    text,
+    date: dated ? (a.date ?? null) : null,
+    time: dated ? (a.time ?? null) : null,
+    minutes: a.kind === 'calendar_block' ? (a.minutes ?? 30) : null,
+    person,
+    chaseItemId,
+  };
+  const cards = (env.device ??= []);
+  const card = deviceCard(input, { n: cards.length });
+  // the card must be a valid wire block before it is kept (a model value the contract refuses is a bad_request)
+  if (!z.array(Block).safeParse(card.blocks).success) return refuse('bad_request', 'The arguments do not make a valid card.');
+  cards.push(input);
+  return { ok: true, result: { ok: true, kind: a.kind, shown: card.shown } };
+}
+
 type Handler = (env: ToolEnv, input: unknown) => Promise<ToolOutcome>;
 
 /** Validates with `schema`, then runs. A failed validation is a `bad_request` tool result, never a write. */
@@ -216,6 +306,12 @@ const HANDLERS: Record<string, Handler> = {
   find_items: tool(ARGS.find_items, findItems),
   desk_overview: tool(ARGS.desk_overview, (env) => deskTool(env, (desk) => desk.overview(env.userId, env.now))),
   desk_project: tool(ARGS.desk_project, (env, a) => deskTool(env, (desk) => desk.project(env.userId, a.query, env.now))),
+  // The turn's limits come before the arguments: no card after desk data came back (O4), none past the second.
+  device_action: async (env, input) => {
+    if ((env.deskTurn?.source ?? null) !== null) return refuse('desk_turn', 'No device action in a turn that read the desk.');
+    if ((env.device ?? []).length >= MAX_DEVICE_CARDS) return refuse('too_many', 'At most two device actions in one turn.');
+    return tool(ARGS.device_action, deviceAction)(env, input);
+  },
 };
 
 const DECLARED = new Set(TOOLS.map((t) => t.name));
@@ -230,6 +326,16 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
     logToolFailure('assistant', name, e);
     return { ok: false, error: 'server_error', message: 'Something went wrong.' };
   }
+}
+
+/**
+ * The order the calls of one answer run in: as given, except that `device_action` calls run last. A desk read in the
+ * same answer then always comes first, so a device call never slips in before it (and is refused as `desk_turn`).
+ * Results still go back in the answer's order.
+ */
+export function runOrder(names: readonly string[]): number[] {
+  const idx = names.map((_, i) => i);
+  return [...idx.filter((i) => names[i] !== 'device_action'), ...idx.filter((i) => names[i] === 'device_action')];
 }
 
 /** A tool outcome as the text the model reads (a Claude `tool_result` content, an OpenAI `function_call_output`). */
@@ -250,9 +356,9 @@ export interface PreparedTurn {
 /**
  * The preparation of one turn, shared by the Claude path and the relay: the last `HISTORY` stored messages before
  * `now` (never the message being answered), the day's rollover, then the open items, people and state as the
- * `<state>` block. The block holds no desk data and no phone numbers.
+ * `<state>` block. The block holds no desk data and no phone numbers; `shortcuts` are the names the phone sent.
  */
-export async function prepareTurn(store: Store, domain: Domain, userId: string, now: Date): Promise<PreparedTurn> {
+export async function prepareTurn(store: Store, domain: Domain, userId: string, now: Date, shortcuts: readonly string[] = []): Promise<PreparedTurn> {
   const { messages: history } = await store.listMessages(userId, { before: now.toISOString(), limit: HISTORY });
   await domain.ensureRollover(userId, now);
   const [items, people, state] = await Promise.all([
@@ -267,6 +373,7 @@ export async function prepareTurn(store: Store, domain: Domain, userId: string, 
     freeMinutes: state.brief.day.free_minutes,
     neededMinutes: state.brief.day.needed_minutes,
     calendarKnown: state.brief.day.calendar_known,
+    shortcuts,
   });
   return { history, stateText };
 }
@@ -333,7 +440,7 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
   const deskOf = opts.desk ?? ((store: Store) => deskReader(store));
 
   return {
-    async reply(userId, text, now) {
+    async reply(userId, text, now, turn = {}) {
       const started = Date.now();
       const store = storeOf();
       const domain = domainOf();
@@ -349,11 +456,12 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
       const signal = clock.signal;
 
       const runTurn = async (): Promise<Block[]> => {
-        const { history, stateText } = await prepareTurn(store, domain, userId, now);
+        const shortcuts = turn.shortcuts ?? [];
+        const { history, stateText } = await prepareTurn(store, domain, userId, now, shortcuts);
         const messages = turnMessages(history, stateText, text);
         const client = makeClient();
         // The desk is reached only through the reader, only inside a tool call; the state block holds no desk data.
-        const env: ToolEnv = { store, domain, userId, now, desk: deskOf(store), deskTurn: { calls: 0, source: null } };
+        const env: ToolEnv = { store, domain, userId, now, desk: deskOf(store), deskTurn: { calls: 0, source: null }, device: [], shortcuts };
 
         for (let call = 0; call < MAX_CALLS; call++) {
           if (signal.aborted) throw new TurnTimeout();
@@ -377,19 +485,21 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
             if (calls.length === 0) return failureBlocks();
             // The assistant content goes back unchanged (thinking blocks included) inside this turn.
             messages.push({ role: 'assistant', content });
-            const results: ToolResultBlockParam[] = [];
-            for (const c of calls) {
+            const outs: ToolOutcome[] = [];
+            for (const i of runOrder(calls.map((c) => c.name))) {
               // out of time: no further tool writes for a turn that will answer with the failure reply
               if (signal.aborted) throw new TurnTimeout();
-              const out = await within(runTool(env, c.name, c.input), signal);
+              const c = calls[i] as ToolUseBlock;
+              outs[i] = await within(runTool(env, c.name, c.input), signal);
+            }
+            const results: ToolResultBlockParam[] = calls.map((c, i) => {
+              const out = outs[i] as ToolOutcome;
               usage.tools.push({ name: c.name, ok: out.ok && !out.isError });
               const content = toolResultText(out);
-              results.push(
-                out.ok
-                  ? { type: 'tool_result', tool_use_id: c.id, content, ...(out.isError ? { is_error: true } : {}) }
-                  : { type: 'tool_result', tool_use_id: c.id, is_error: true, content },
-              );
-            }
+              return out.ok
+                ? { type: 'tool_result', tool_use_id: c.id, content, ...(out.isError ? { is_error: true } : {}) }
+                : { type: 'tool_result', tool_use_id: c.id, is_error: true, content };
+            });
             messages.push({ role: 'user', content: results });
             continue;
           }
@@ -402,7 +512,7 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
           const reply = parseReply(finalText);
           if (!reply) return failureBlocks();
           const deskSource = env.deskTurn?.source ?? null;
-          return buildBlocks(reply, { store, userId, now, deskSource: deskSource === null ? null : `Sthyra Desk · ${deskSource}` });
+          return buildBlocks(reply, { store, userId, now, deskSource: deskSource === null ? null : `Sthyra Desk · ${deskSource}`, device: env.device });
         }
         return failureBlocks();
       };

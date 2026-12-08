@@ -31,9 +31,9 @@ function budget(schema: unknown) {
 }
 
 describe('tool declarations', () => {
-  it('declares the ten tools of 4.8 (eight item tools, then the two desk tools), all strict, and only names the contract knows', () => {
+  it('declares the eleven tools of 4.8 and 4.15 (eight item tools, the two desk tools, device_action), all strict, and only names the contract knows', () => {
     const names = TOOLS.map((t) => t.name);
-    expect(names).toEqual([...CORE, 'desk_overview', 'desk_project']);
+    expect(names).toEqual([...CORE, 'desk_overview', 'desk_project', 'device_action']);
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(ASSISTANT_TOOLS as readonly string[]).toContain(n);
     for (const t of TOOLS) expect(t.strict).toBe(true);
