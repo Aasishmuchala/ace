@@ -189,10 +189,10 @@ final class ThreadTests: XCTestCase {
     }
 
     /// `-ACEFixture device`: the eight device cards of contract 4.15 are drawn; a tap on Add reminder runs the
-    /// default performer, whose sentence shows under the card.
+    /// performer (with the Debug recorders, so no system prompt), whose sentence shows under the card.
     func testDeviceCardsDraw() {
         let app = XCUIApplication()
-        app.launchArguments = ["-ACEFixture", "device", "-ACEScreen", "thread"]
+        app.launchArguments = ["-ACEFixture", "device", "-ACEScreen", "thread", "-ACEDeviceFake"]
         app.launch()
         XCTAssertTrue(element(app, "screen.thread").waitForExistence(timeout: 10))
 
@@ -213,7 +213,7 @@ final class ThreadTests: XCTestCase {
         add.tap()
         let note = element(app, "thread.device.note.device:reminder:0")
         XCTAssertTrue(note.waitForExistence(timeout: 5), "no note under the reminder card")
-        XCTAssertEqual(note.label, "Not available yet.")
+        XCTAssertEqual(note.label, "Added to Reminders.")
         XCTAssertFalse(element(app, "thread.device.note.device:call:0").exists)
     }
 }
