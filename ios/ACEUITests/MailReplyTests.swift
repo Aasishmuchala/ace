@@ -21,6 +21,7 @@ final class MailReplyTests: XCTestCase {
     private static let unreachable = "Gmail did not answer. Try again."
     private static let gone = "That draft is gone. If it was sent, it is in Sent in Gmail."
     private static let unsure = "Not sure it went. Check Sent in Gmail before trying again."
+    private static let notThere = "That mail is no longer there."
 
     /// The sign-in values of the stand-in's own check (`scripts/google-standin-check.mjs`).
     private static let client = "123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com"
@@ -140,7 +141,8 @@ final class MailReplyTests: XCTestCase {
     func testTryAgainRepeatsTheSameDraft() async throws {
         let words = "Thanks Arun. Confirmed."
         let app = try await launchLive()
-        askForReply(app, "reply to the first mail: \(words)", thread: Self.t1, text: words).tap()
+        let review = askForReply(app, "reply to the first mail: \(words)", thread: Self.t1, text: words)
+        review.tap()
         waitForThread(app, to: Self.arun)
 
         try await mode("slowsend")
@@ -163,6 +165,61 @@ final class MailReplyTests: XCTestCase {
         XCTAssertEqual(count(log, "sends"), 2)
         XCTAssertEqual(count(log, "drafts"), 1, "the same draft both times")
         XCTAssertEqual(count(log, "direct_sends"), 0)
+
+        // mail_gone after an unknown outcome means the mail went out: the card is recorded as sent.
+        app.buttons["mail.reply.done"].tap()
+        XCTAssertTrue(element(app, "mail.reply.sheet").waitForNonExistence(timeout: 5))
+        let note = app.staticTexts["thread.device.note.\(cardID(Self.t1, words))"]
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "the card shows Sent.")
+        XCTAssertEqual(note.label, "Sent.")
+        XCTAssertFalse(review.isEnabled, "the card's button is off")
+        let after = try await googleLog()
+        XCTAssertEqual(count(after, "sent"), 1)
+        XCTAssertEqual(count(after, "sends"), 2)
+        XCTAssertEqual(count(after, "drafts"), 1)
+    }
+
+    // MARK: (4b) An ended sheet lets go of its card, and his text survives
+
+    func testEndedSheetReopensFreshWithHisText() async throws {
+        let words = "Thanks Arun."
+        let app = try await launchLive()
+        let review = askForReply(app, "reply to the first mail: \(words)", thread: Self.t1, text: words)
+        review.tap()
+        waitForThread(app, to: Self.arun)
+
+        let editor = body(app)
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
+        editor.typeText(" Will sign today")
+        let edited = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(edited.contains("sign today"), "edited: \(edited)")
+
+        try await mode("empty")
+        app.buttons["mail.reply.draft"].tap()
+        XCTAssertTrue(waitForNote(app, Self.notThere, timeout: 30), "note: \(noteText(app))")
+        XCTAssertTrue(app.buttons["mail.reply.done"].exists)
+        XCTAssertFalse(app.buttons["mail.reply.send"].exists)
+        XCTAssertFalse(app.buttons["mail.reply.draft"].exists)
+        XCTAssertFalse(app.buttons["mail.reply.open"].exists)
+        app.buttons["mail.reply.done"].tap()
+        XCTAssertTrue(element(app, "mail.reply.sheet").waitForNonExistence(timeout: 5))
+
+        try await mode("ok")
+        reach(app, review).tap()
+        waitForThread(app, to: Self.arun)
+        XCTAssertTrue(app.buttons["mail.reply.send"].isEnabled, "a fresh sheet, ready")
+        XCTAssertFalse(app.staticTexts["mail.reply.note"].exists, "no sentence carried over")
+        XCTAssertEqual(body(app).value as? String, edited, "his text survived")
+        let before = try await googleLog()
+        XCTAssertEqual(count(before, "drafts"), 0)
+
+        app.buttons["mail.reply.send"].tap()
+        XCTAssertTrue(waitForNote(app, "Sent.", timeout: 30), "note: \(noteText(app))")
+        let log = try await googleLog()
+        XCTAssertEqual(count(log, "sent"), 1)
+        XCTAssertEqual(count(log, "drafts"), 1)
+        let sentBody = edited.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+        XCTAssertEqual(lastDraft(log)?["body_sha256"] as? String, sha256(sentBody))
     }
 
     // MARK: (5) Also to the others

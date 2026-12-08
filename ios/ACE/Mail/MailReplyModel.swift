@@ -19,10 +19,11 @@ import Observation
 ///              │ draft id and ticket                   (`mail_busy`, `mail_unreachable`, `mail_auth`, no answer)
 ///              │                                    └─failure, any other code──▶ ended (sentence; Done)
 ///   intent save├──────────────────────────────▶ saved ("Saved in Gmail drafts."; Done, Open Gmail)
-///   intent send▼
+///   intent send▼   (Send does nothing at all when the card's `send` is false)
 ///      sending(draft) ── one mailSend ──ok──▶ sent ("Sent."; Done; the button id goes into MailSentStore)
 ///              │      ├─no answer──▶ unsure(draft) ──tap Try again──▶ sending(the same draft)
 ///              │      ├─`mail_busy`, `mail_unreachable`, `mail_auth`──▶ sendFailed(draft) ──tap Try again──▶ sending(the same draft)
+///              │      ├─`mail_gone` after an unknown outcome──▶ ended (sentence; Done; the button id goes into MailSentStore)
 ///              │      └─any other code──▶ ended (sentence; Done)
 /// ```
 ///
@@ -34,7 +35,15 @@ import Observation
 ///   another draft. The server sends a draft at most once (a repeat answers `mail_gone`), so a repeat is safe.
 /// - Nothing here runs on a timer, repeats by itself or starts on open except the read.
 /// - Once a draft was asked for, the model is kept for its button (in memory) and the sheet reopens on it, so closing
-///   the sheet and opening the card again cannot start a second draft beside a first one.
+///   the sheet and opening the card again cannot start a second draft beside a first one. It stays kept in
+///   `drafting`, `draftFailed`, `sending`, `sendFailed`, `unsure` and `saved`, and is let go on `sent` and `ended`:
+///   tapping the card then starts a fresh model (a new read, a new basis), so "Open the reply again." can be done.
+///   A fresh model for a card whose model ended starts with the text he had locked at his last tap (memory only, for
+///   this app run); the toggle starts off again.
+/// - An unknown outcome (`unsure`, or `sendFailed` with `mail_unreachable`) is remembered for the draft. If a later
+///   Try again of that same draft answers `mail_gone`, the mail went out: the sheet ends with the server's sentence
+///   and the card is recorded in `MailSentStore`, so it cannot be sent again. `mail_gone` with no such mark records
+///   nothing.
 /// - Every error of a mail route goes to `AppModel.mailRouteFailed` (which tells the Gmail session only for
 ///   `mail_auth`); the sheet itself offers no reconnect.
 @MainActor
@@ -99,12 +108,16 @@ final class MailReplyModel {
     /// The text and toggle as they were at the first tap; every draft call sends exactly these.
     @ObservationIgnored private var locked: (body: String, all: Bool)?
     @ObservationIgnored private var didStartLoading = false
+    /// A send of this model's draft ended with an unknown outcome (`unsure`, or `mail_unreachable`).
+    @ObservationIgnored private var outcomeUnknown = false
 
     private let api: any ACEAPI
     private let app: AppModel
 
     /// Models whose draft was asked for, by button id, so the sheet reopens on them.
     private static var kept: [String: MailReplyModel] = [:]
+    /// The locked text of a card whose model ended, by button id, for the next model of that card (memory only).
+    private static var lastText: [String: String] = [:]
 
     /// The model for a card: the kept one when a draft was already asked for from this card, else a new one.
     static func forCard(action: MailReplyAction, buttonID: String?, app: AppModel) -> MailReplyModel {
@@ -117,7 +130,8 @@ final class MailReplyModel {
         self.buttonID = buttonID
         self.api = api
         self.app = app
-        storedBody = String(action.body.prefix(Self.bodyLimit))
+        let start = buttonID.flatMap { Self.lastText[$0] } ?? action.body
+        storedBody = String(start.prefix(Self.bodyLimit))
     }
 
     // MARK: What the sheet reads
@@ -198,6 +212,7 @@ final class MailReplyModel {
     /// The Send button: in `ready`, one draft then one send; in `draftFailed(.send)`, the draft call again; in
     /// `unsure` and `sendFailed`, the same draft and ticket again. Any other phase takes no tap.
     func send() async {
+        guard action.send else { return }
         switch phase {
         case .ready:
             guard hasText, thread != nil else { return }
@@ -249,9 +264,11 @@ final class MailReplyModel {
                                             all: locked.all)
         } catch {
             let failure = Self.apiError(error)
-            phase = Self.isRepeatableDraft(failure)
-                ? .draftFailed(intent, failure.message)
-                : .ended(failure.message, openGmail: failure.code == MailErrorCode.cannotReply)
+            if Self.isRepeatableDraft(failure) {
+                phase = .draftFailed(intent, failure.message)
+            } else {
+                end(failure)
+            }
             await app.mailRouteFailed(error)
             return
         }
@@ -272,17 +289,44 @@ final class MailReplyModel {
         } catch {
             let failure = Self.apiError(error)
             if Self.noAnswer(failure) {
+                outcomeUnknown = true
                 phase = .unsure(draft)
             } else if Self.repeatCodes.contains(failure.code) {
+                if failure.code == MailErrorCode.unreachable { outcomeUnknown = true }
                 phase = .sendFailed(draft, failure.message)
+            } else if failure.code == MailErrorCode.gone, outcomeUnknown {
+                // An earlier send of this same draft reached Gmail: the mail went out.
+                if let buttonID { MailSentStore.markSent(buttonID) }
+                release(keepText: false)
+                phase = .ended(failure.message, openGmail: false)
             } else {
-                phase = .ended(failure.message, openGmail: failure.code == MailErrorCode.cannotReply)
+                end(failure)
             }
             await app.mailRouteFailed(error)
             return
         }
         if let buttonID { MailSentStore.markSent(buttonID) }
+        release(keepText: false)
         phase = .sent
+    }
+
+    /// Ends the sheet's work with the error's sentence. Nothing went out, so the card stays live: the model is let go
+    /// and his locked text waits for the card's next model.
+    private func end(_ failure: ACEAPIError) {
+        release(keepText: true)
+        phase = .ended(failure.message, openGmail: failure.code == MailErrorCode.cannotReply)
+    }
+
+    /// Lets go of this model for its card (on `sent` and `ended`), so the card's next tap starts a fresh one; with
+    /// `keepText`, that one starts with the text he had locked.
+    private func release(keepText: Bool) {
+        guard let buttonID else { return }
+        if Self.kept[buttonID] === self { Self.kept[buttonID] = nil }
+        if keepText, let locked {
+            Self.lastText[buttonID] = locked.body
+        } else {
+            Self.lastText[buttonID] = nil
+        }
     }
 
     // MARK: Errors
