@@ -34,7 +34,7 @@ struct FakeServer: RelayServer {
     let first: RelayStep
     /// The steps handed back to successive `next` calls; the last repeats.
     let following: [RelayStep]
-    func start(text: String, shortcuts: [String], model: String?) async throws -> RelayStep {
+    func start(text: String, shortcuts: [String], model: String?, shared: SharedText?) async throws -> RelayStep {
         await log.start(text, shortcuts, model)
         return first
     }
@@ -270,7 +270,8 @@ struct ChatGPTRelayTests {
     @Test func serverErrorsPropagate() async throws {
         struct Boom: Error {}
         struct Failing: RelayServer {
-            func start(text: String, shortcuts: [String], model: String?) async throws -> RelayStep { throw Boom() }
+            func start(text: String, shortcuts: [String], model: String?, shared: SharedText?) async throws
+                -> RelayStep { throw Boom() }
             func next(turn: String, requestBody: String, result: RelayResult) async throws -> RelayStep { throw Boom() }
         }
         let log = Log()

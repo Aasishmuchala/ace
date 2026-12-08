@@ -8,17 +8,18 @@ struct AssistantReply: Sendable {
     var relayError: String?
 }
 
-/// How his message reaches an assistant. `AppModel.send` (and every reply button) goes through it.
+/// How his message reaches an assistant. `AppModel.send`, `AppModel.sendShared` (and every reply button) go through
+/// it. `shared` is text he shared from another app (contract 4.24), sent with the turn only when present.
 /// `makeAssistantTransport(api:)` (ChatGPT/AssistantTransportFactory.swift) picks the one the app runs with.
 protocol AssistantTransport: Sendable {
-    func send(text: String, shortcuts: [String]) async throws -> AssistantReply
+    func send(text: String, shortcuts: [String], shared: SharedText?) async throws -> AssistantReply
 }
 
 /// The server's own assistant: `POST /api/assistant` (Claude on the live server, the stub locally).
 struct ServerAssistantTransport: AssistantTransport {
     let api: any ACEAPI
 
-    func send(text: String, shortcuts: [String]) async throws -> AssistantReply {
-        AssistantReply(response: try await api.send(text: text, shortcuts: shortcuts), relayError: nil)
+    func send(text: String, shortcuts: [String], shared: SharedText?) async throws -> AssistantReply {
+        AssistantReply(response: try await api.send(text: text, shortcuts: shortcuts, shared: shared), relayError: nil)
     }
 }

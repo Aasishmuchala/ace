@@ -86,7 +86,7 @@ struct RelayTests {
         let body = try JSONSerialization.data(withJSONObject: ["done": false, "turn": "t", "request_body": "{}"])
         StubProtocol.register("relay-start", .init(status: 200, body: body))
         let step = try await makeAPI(key: "relay-start")
-            .relayStart(text: "Remind me to call the bank", shortcuts: ["Focus"], model: "gpt-6.2-sol")
+            .relayStart(text: "Remind me to call the bank", shortcuts: ["Focus"], model: "gpt-6.2-sol", shared: nil)
         #expect(step == .request(turn: "t", body: "{}"))
         let req = try #require(StubProtocol.requests("relay-start").first)
         #expect(req.httpMethod == "POST")
@@ -102,7 +102,7 @@ struct RelayTests {
     func startMinimal() async throws {
         let body = try JSONSerialization.data(withJSONObject: ["done": false, "turn": "t", "request_body": "{}"])
         StubProtocol.register("relay-min", .init(status: 200, body: body))
-        _ = try await makeAPI(key: "relay-min").relayStart(text: "Hi", shortcuts: [], model: nil)
+        _ = try await makeAPI(key: "relay-min").relayStart(text: "Hi", shortcuts: [], model: nil, shared: nil)
         #expect(try sentJSON("relay-min").keys.sorted() == ["text"])
     }
 
@@ -128,12 +128,43 @@ struct RelayTests {
         let body = Data(#"{"error":{"code":"not_ready","message":"The assistant is not set up yet."}}"#.utf8)
         StubProtocol.register("relay-503", .init(status: 503, body: body))
         do {
-            _ = try await makeAPI(key: "relay-503").relayStart(text: "Hi", shortcuts: [], model: nil)
+            _ = try await makeAPI(key: "relay-503").relayStart(text: "Hi", shortcuts: [], model: nil, shared: nil)
             Issue.record("expected an error")
         } catch let error as ACEAPIError {
             #expect(error.status == 503)
             #expect(error.code == "not_ready")
             #expect(error.message == "The assistant is not set up yet.")
         }
+    }
+
+    @Test("relayStart sends shared text as {from, title, text} when there is some")
+    func startShared() async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["done": false, "turn": "t", "request_body": "{}"])
+        StubProtocol.register("relay-shared", .init(status: 200, body: body))
+        _ = try await makeAPI(key: "relay-shared").relayStart(
+            text: "Read this and file what needs me.", shortcuts: [], model: nil,
+            shared: SharedText(from: .text, title: "Notes", text: "Line one\nLine two"))
+        let sent = try sentJSON("relay-shared")
+        #expect(sent.keys.sorted() == ["shared", "text"])
+        let shared = try #require(sent["shared"] as? [String: String])
+        #expect(shared == ["from": "text", "title": "Notes", "text": "Line one\nLine two"])
+    }
+
+    @Test("a finished step carries mail_error, and nil when it is null or absent")
+    func doneMailError() throws {
+        let messages = try JSONSerialization.jsonObject(with: Fixtures.data("messages.design.json")) as! [Any]
+        let state = try JSONSerialization.jsonObject(with: Fixtures.data("state.design.json"))
+        func decode(_ mailError: Any?) throws -> AssistantResponse? {
+            var object: [String: Any] = ["done": true, "user_message": messages[0], "assistant_message": messages[1],
+                                         "state": state, "relay_error": NSNull()]
+            if let mailError { object["mail_error"] = mailError }
+            let step = try ACEJSON.decoder().decode(RelayStep.self, from: JSONSerialization.data(withJSONObject: object))
+            guard case .done(let response, _) = step else { return nil }
+            return response
+        }
+        #expect(try decode("auth")?.mailError == "auth")
+        #expect(try decode("auth")?.mailTokenRefused == true)
+        #expect(try decode(NSNull())?.mailError == nil)
+        #expect(try decode(nil)?.mailError == nil)
     }
 }

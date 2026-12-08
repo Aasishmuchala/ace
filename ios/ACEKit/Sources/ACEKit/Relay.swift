@@ -8,8 +8,8 @@ import Foundation
 public enum RelayStep: Sendable, Hashable, Decodable {
     /// Send `body` to OpenAI byte for byte, then post the result with `turn` (opaque, signed by the server).
     case request(turn: String, body: String)
-    /// The turn ended: the stored messages and state; `relayError` is `usage_limit`, `not_eligible`, `auth`,
-    /// `failed`, or nil.
+    /// The turn ended: the stored messages and state (with `mail_error`, 4.20); `relayError` is `usage_limit`,
+    /// `not_eligible`, `auth`, `failed`, or nil.
     case done(AssistantResponse, relayError: String?)
 
     enum CodingKeys: String, CodingKey {
@@ -18,6 +18,7 @@ public enum RelayStep: Sendable, Hashable, Decodable {
         case userMessage = "user_message"
         case assistantMessage = "assistant_message"
         case relayError = "relay_error"
+        case mailError = "mail_error"
     }
 
     public init(from decoder: Decoder) throws {
@@ -25,7 +26,8 @@ public enum RelayStep: Sendable, Hashable, Decodable {
         if try c.decode(Bool.self, forKey: .done) {
             let response = AssistantResponse(userMessage: try c.decode(Message.self, forKey: .userMessage),
                                              assistantMessage: try c.decode(Message.self, forKey: .assistantMessage),
-                                             state: try c.decode(ACEState.self, forKey: .state))
+                                             state: try c.decode(ACEState.self, forKey: .state),
+                                             mailError: try c.decodeIfPresent(String.self, forKey: .mailError))
             self = .done(response, relayError: try c.decodeIfPresent(String.self, forKey: .relayError))
         } else {
             self = .request(turn: try c.decode(String.self, forKey: .turn),
@@ -76,18 +78,21 @@ public enum RelayResult: Sendable, Hashable, Codable {
     }
 }
 
-/// `POST /api/assistant/turn` body: `{text, shortcuts?, model?}` (empty list and nil model left out).
+/// `POST /api/assistant/turn` body: `{text, shortcuts?, shared?, model?}` (empty list, nil shared and nil model
+/// left out).
 struct RelayStartBody: Encodable {
     var text: String
     var shortcuts: [String]
     var model: String?
+    var shared: SharedText?
 
-    enum CodingKeys: String, CodingKey { case text, shortcuts, model }
+    enum CodingKeys: String, CodingKey { case text, shortcuts, model, shared }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(text, forKey: .text)
         if !shortcuts.isEmpty { try c.encode(shortcuts, forKey: .shortcuts) }
+        try c.encodeIfPresent(shared, forKey: .shared)
         try c.encodeIfPresent(model, forKey: .model)
     }
 }
@@ -106,10 +111,11 @@ struct RelayContinueBody: Encodable {
 
 extension LiveAPI {
     /// `POST /api/assistant/turn`: starts a turn on the ChatGPT plan path. Not on `ACEAPI`: only the live server
-    /// relays.
-    public func relayStart(text: String, shortcuts: [String], model: String?) async throws -> RelayStep {
+    /// relays. `shared` (4.24) is sent only when present.
+    public func relayStart(text: String, shortcuts: [String], model: String?, shared: SharedText?) async throws
+        -> RelayStep {
         try await request("POST", "api/assistant/turn",
-                          body: RelayStartBody(text: text, shortcuts: shortcuts, model: model))
+                          body: RelayStartBody(text: text, shortcuts: shortcuts, model: model, shared: shared))
     }
 
     /// `POST /api/assistant/turn/continue`: hands back what OpenAI answered to `requestBody` (the exact text the

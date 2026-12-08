@@ -216,5 +216,36 @@ final class ThreadTests: XCTestCase {
         XCTAssertEqual(note.label, "Added to Reminders.")
         XCTAssertFalse(element(app, "thread.device.note.device:call:0").exists)
     }
-}
 
+    /// `-ACEFixture mail`: the three replies of the mail thread draw (the list, the read, the reply card); "Review
+    /// reply" opens the reply sheet, which calls nothing, and its close button closes it. The card is not sent, so
+    /// its button stays on and no "Sent." is drawn.
+    func testMailCardDraws() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ACEFixture", "mail", "-ACEScreen", "thread"]
+        app.launch()
+        XCTAssertTrue(element(app, "screen.thread").waitForExistence(timeout: 10))
+
+        let review = app.buttons["button.mail:reply:19b0c1d2e3f40001:c1a3d819"]
+        XCTAssertTrue(review.waitForExistence(timeout: 10), "no Review reply button")
+        XCTAssertEqual(review.label, "Review reply")
+        for id in ["mail-a1", "mail-a2", "mail-a3"] {
+            XCTAssertTrue(element(app, "thread.message.\(id)").exists, "\(id) missing")
+        }
+        XCTAssertTrue(text(app, "Arun Mehta · Render farm quote").exists)
+        XCTAssertTrue(text(app, "Ready. Review it, then send.").exists)
+        XCTAssertFalse(element(app, "thread.device.note.mail:reply:19b0c1d2e3f40001:c1a3d819").exists)
+
+        for _ in 0..<8 where !review.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(review.isHittable, "Review reply not reachable")
+        XCTAssertTrue(review.isEnabled)
+        review.tap()
+        let sheet = element(app, "mail.reply.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5), "the reply sheet did not open")
+        let close = app.buttons["mail.reply.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), "the reply sheet did not close")
+        XCTAssertTrue(review.waitForExistence(timeout: 5), "the card is gone after the sheet closed")
+    }
+}

@@ -15,6 +15,8 @@ import Foundation
 /// - `-ACEPushTest`: with the dev session (a server on this Mac), register for push as a real session would, when
 ///   the build has `ACE_PUSH = YES` (`PushLocalTests`). Otherwise the dev session never asks or registers.
 /// - `-ACEOpenURL <url>`: routes that `ace://` link once, after the first load, as if it had been opened.
+/// - `-ACEMailAccessToken <token>`: lends this Gmail access token with no sign-in (contract 4.26; a stand-in token in
+///   tests). Read only in Debug builds: the parse itself is compiled out of Release, so the name is not in its binary.
 struct LaunchOptions: Sendable {
     var fixture: String?
     var screen: ScreenName?
@@ -25,6 +27,8 @@ struct LaunchOptions: Sendable {
     var specimen = false
     var pushTest = false
     var openURL: URL?
+    /// `-ACEMailAccessToken`; always nil in Release builds.
+    var mailAccessToken: String?
 
     #if DEBUG
     static let current = LaunchOptions(arguments: ProcessInfo.processInfo.arguments)
@@ -51,6 +55,9 @@ struct LaunchOptions: Sendable {
         specimen = arguments.contains("-ACESpecimen")
         pushTest = arguments.contains("-ACEPushTest")
         openURL = value("-ACEOpenURL").flatMap(URL.init(string:))
+        #if DEBUG
+        mailAccessToken = value("-ACEMailAccessToken")
+        #endif
     }
 
     var isFixture: Bool { fixture != nil }
