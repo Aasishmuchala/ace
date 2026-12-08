@@ -55,13 +55,23 @@ afterEach(() => {
 
 describe('the routes on disk', () => {
   it('are the ones this file sorts into kinds', () => {
-    expect(of('app').length).toBeGreaterThanOrEqual(14);
+    expect(of('app').length).toBeGreaterThanOrEqual(17);
     expect(of('connector').map((r) => r.method).sort()).toEqual(['GET', 'POST']);
     expect(of('ops').map((r) => r.path).sort()).toEqual([...OPS].sort());
     expect(of('dev').map((r) => r.path).sort()).toEqual([...DEV].sort());
     expect(of('public')).toHaveLength(1);
     expect(of('app').map((r) => `${r.method} ${r.path}`)).toEqual(
-      expect.arrayContaining(['POST /api/devices', 'DELETE /api/devices', 'POST /api/desk/connect', 'POST /api/desk/refresh', 'GET /api/desk', 'DELETE /api/desk']),
+      expect.arrayContaining([
+        'POST /api/devices',
+        'DELETE /api/devices',
+        'POST /api/desk/connect',
+        'POST /api/desk/refresh',
+        'GET /api/desk',
+        'DELETE /api/desk',
+        'POST /api/mail/thread',
+        'POST /api/mail/draft',
+        'POST /api/mail/send',
+      ]),
     );
   });
 });

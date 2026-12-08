@@ -12,6 +12,9 @@ import { GET as deskGet, DELETE as deskDelete } from '../../app/api/desk/route';
 import { POST as deskConnect } from '../../app/api/desk/connect/route';
 import { POST as deskRefresh } from '../../app/api/desk/refresh/route';
 import { GET as getState } from '../../app/api/state/route';
+import { POST as mailThread } from '../../app/api/mail/thread/route';
+import { POST as mailDraft } from '../../app/api/mail/draft/route';
+import { POST as mailSend } from '../../app/api/mail/send/route';
 import { HealthResponse } from '../../lib/contract';
 
 // T42 (4.13): without the database secret key the server runs in session access. Every part that needs the key
@@ -129,6 +132,17 @@ const PARTS: [string, () => Promise<Response>][] = [
   ['GET /api/health?deep=1', () => call(health, '/api/health?deep=1', { bearer: CRON })],
 ];
 
+/** Mail draft and send need the turn secret (4.18): with none on a Supabase server they answer `not_ready`. */
+const MAIL_TOKEN = `ya29.placeholder.${'m'.repeat(24)}`;
+const mailCall = (fn: unknown, body: unknown) =>
+  (fn as Handler)(
+    new Request('http://localhost/api/mail/x', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${SESSION}`, 'x-ace-mail': MAIL_TOKEN }, body: JSON.stringify(body) }),
+  );
+const MAIL_PARTS: [string, () => Promise<Response>][] = [
+  ['POST /api/mail/draft', () => mailCall(mailDraft, { thread_id: '19b0c1d2e3f40001', basis: '19b0c1d2e3f40001', body: 'x', all: false })],
+  ['POST /api/mail/send', () => mailCall(mailSend, { draft_id: 'r-1', ticket: `v1.1.${'A'.repeat(43)}` })],
+];
+
 describe('session access: parts that need the secret key', () => {
   for (const [name, run] of PARTS) {
     it(`${name} answers 503 not_ready, with no call out, no query and no log line`, async () => {
@@ -156,6 +170,30 @@ describe('session access: parts that need the secret key', () => {
       expect(h.state.queries).toEqual([]);
     });
   }
+
+  for (const [name, run] of MAIL_PARTS) {
+    it(`${name} answers 503 not_ready with no turn secret, with no call out and no log line`, async () => {
+      delete process.env.ACE_TURN_SECRET;
+      const res = await run();
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual(NOT_READY);
+      expect(fetched).not.toHaveBeenCalled();
+      expect(logged).not.toHaveBeenCalled();
+    });
+  }
+
+  it('POST /api/mail/thread still reads with no turn secret: it goes to Gmail itself, never to ACE_GMAIL_BASE', async () => {
+    delete process.env.ACE_TURN_SECRET;
+    process.env.ACE_GMAIL_BASE = 'http://127.0.0.1:4392';
+    const res = await mailCall(mailThread, { thread_id: '19b0c1d2e3f40001' });
+    // the fake fetch throws, so Gmail "did not answer"
+    expect(res.status).toBe(502);
+    expect((await res.json()).error.code).toBe('mail_unreachable');
+    const urls = (fetched.mock.calls as unknown as [string][]).map((c) => String(c[0]));
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.every((u) => u.startsWith('https://gmail.googleapis.com/gmail/v1/users/me/'))).toBe(true);
+    expect(logged).not.toHaveBeenCalled();
+  });
 
   it('the credential is still checked first: no session, a wrong cron secret, a malformed key are all 401', async () => {
     expect((await call(addDevice, '/api/devices', { method: 'POST', body: device })).status).toBe(401);
@@ -190,6 +228,17 @@ describe('health reports the access', () => {
     expect(body).toMatchObject({ store: 'memory', access: 'memory' });
     expect(HealthResponse.safeParse(body).success).toBe(true);
     expect(fetched).not.toHaveBeenCalled();
+  });
+
+  it('mail is off on Supabase with no turn secret, ready with one, drafts when Send is off', async () => {
+    delete process.env.ACE_TURN_SECRET;
+    expect((await plain()).mail).toBe('off');
+    process.env.ACE_TURN_SECRET = Buffer.alloc(32, 3).toString('base64');
+    expect((await plain()).mail).toBe('ready');
+    process.env.ACE_MAIL_SEND = 'off';
+    const body = await plain();
+    expect(body.mail).toBe('drafts');
+    expect(HealthResponse.safeParse(body).success).toBe(true);
   });
 
   it('assistant is none when live is chosen with no model key, live with one, stub otherwise', async () => {
