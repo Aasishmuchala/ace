@@ -2,7 +2,8 @@ import ACEKit
 import Foundation
 
 /// Launch arguments, read once. Used by UI tests and `scripts/shots.sh`. Debug builds only: a Release build reads
-/// none, so no argument can point it at another server or switch it to the dev session.
+/// none, so no argument can point it at another server or switch it to the dev session, and none reaches
+/// `UserDefaults` either (`LaunchDefaults`).
 ///
 /// - `-ACEFixture <name>`: no network; serve the bundled `fixtures/state.<name>.json` (any name that is bundled)
 ///   with `messages.design.json`.
@@ -33,7 +34,12 @@ struct LaunchOptions: Sendable {
     #if DEBUG
     static let current = LaunchOptions(arguments: ProcessInfo.processInfo.arguments)
     #else
-    static let current = LaunchOptions(arguments: [])
+    /// The first app code a launch runs (`ACEApp.init`), so the `-key value` arguments `UserDefaults` would read
+    /// (`-ace.shortcuts`, `-ace.chatgpt.provider`) are dropped before anything asks for a stored value.
+    static let current: LaunchOptions = {
+        LaunchDefaults.dropArguments()
+        return LaunchOptions(arguments: [])
+    }()
     #endif
 
     init(arguments: [String]) {
