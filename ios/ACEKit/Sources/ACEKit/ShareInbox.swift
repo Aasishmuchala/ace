@@ -10,15 +10,24 @@ public struct ShareInbox: Sendable {
         public var id: String
         public var title: String
         public var createdAt: Date
+        /// `item` is one line to file. `whatsapp` and `text` carry `text` for the assistant to read on his tap.
+        public var kind: Kind
+        public var text: String?
 
-        public init(id: String = UUID().uuidString, title: String, createdAt: Date) {
+        public enum Kind: String, Sendable, Hashable, Codable {
+            case item, whatsapp, text
+        }
+
+        public init(id: String = UUID().uuidString, title: String, createdAt: Date, kind: Kind = .item, text: String? = nil) {
             self.id = id
             self.title = title
             self.createdAt = createdAt
+            self.kind = kind
+            self.text = text
         }
 
         enum CodingKeys: String, CodingKey {
-            case id, title
+            case id, title, kind, text
             case createdAt = "created_at"
         }
 
@@ -27,6 +36,9 @@ public struct ShareInbox: Sendable {
             id = try c.decode(String.self, forKey: .id)
             title = try c.decode(String.self, forKey: .title)
             createdAt = try StoreTimestamp.decode(c, forKey: .createdAt)
+            // A line written before Stage 8 has no kind; an unknown kind is read as an item.
+            kind = (try? c.decodeIfPresent(String.self, forKey: .kind)).flatMap { $0 }.flatMap(Kind.init(rawValue:)) ?? .item
+            text = try? c.decodeIfPresent(String.self, forKey: .text)
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -34,12 +46,21 @@ public struct ShareInbox: Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(title, forKey: .title)
             try c.encode(ACEJSON.timestamp(createdAt), forKey: .createdAt)
+            // An item keeps the old three-key line.
+            if kind != .item { try c.encode(kind, forKey: .kind) }
+            try c.encodeIfPresent(text, forKey: .text)
         }
     }
 
     public static let appGroup = "group.com.aasish.ace"
     public static let fileName = "inbox.jsonl"
     public static let maxEntries = 50
+    /// Shared chats and long texts waiting at once; the oldest is dropped.
+    public static let maxShared = 5
+    /// A shared chat or text older than this is dropped on drain.
+    public static let sharedLifetime: TimeInterval = 7 * 24 * 3600
+    static let maxSharedText = 12000
+    static let maxSharedTitle = 80
     static let lockName = "inbox.lock"
     static let drainingPrefix = "inbox.draining."
 
@@ -58,9 +79,23 @@ public struct ShareInbox: Sendable {
     private var file: URL { directory.appendingPathComponent(Self.fileName) }
 
     public func append(title: String, now: Date) throws {
-        var line = try ACEJSON.encoder().encode(Entry(title: title, createdAt: now))
+        try appendLine(Entry(title: title, createdAt: now))
+    }
+
+    /// Files a chat (or long text) for the assistant to read on his tap. `from` is `.whatsapp` or `.text`.
+    /// At most 5 of these wait: when a sixth arrives the oldest is dropped. Title is cut to 80, text to 12000.
+    public func append(chat title: String, text: String, from: Entry.Kind = .whatsapp, now: Date) throws {
+        guard from != .item else { throw CocoaError(.fileWriteUnknown) }
+        let entry = Entry(title: ShareText.clip(title, Self.maxSharedTitle), createdAt: now, kind: from,
+                          text: String(text.prefix(Self.maxSharedText)))
+        try appendLine(entry, trimShared: true)
+    }
+
+    private func appendLine(_ entry: Entry, trimShared: Bool = false) throws {
+        var line = try ACEJSON.encoder().encode(entry)
         line.append(0x0A)
         try withLock {
+            if trimShared { try dropOldShared(keeping: Self.maxShared - 1) }
             let fd = open(file.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
             guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
             defer { close(fd) }
@@ -75,9 +110,29 @@ public struct ShareInbox: Sendable {
         }
     }
 
-    /// Entries oldest first (at most the newest 50). The file is renamed away in one atomic step (under the lock) and deleted,
+    /// Rewrites the file without its oldest shared lines so that at most `keeping` remain. Runs under the lock.
+    private func dropOldShared(keeping: Int) throws {
+        guard let data = try? Data(contentsOf: file) else { return }
+        let decoder = ACEJSON.decoder()
+        let lines = data.split(separator: 0x0A, omittingEmptySubsequences: true).map { Data($0) }
+        let shared = lines.indices.filter { i in
+            guard let e = try? decoder.decode(Entry.self, from: lines[i]) else { return false }
+            return e.kind != .item
+        }
+        guard shared.count > keeping else { return }
+        let drop = Set(shared.prefix(shared.count - keeping))
+        var out = Data()
+        for i in lines.indices where !drop.contains(i) {
+            out.append(lines[i])
+            out.append(0x0A)
+        }
+        try out.write(to: file, options: .atomic)
+    }
+
+    /// Entries oldest first (at most the newest 50). A shared chat or text older than 7 days is dropped, and at most
+    /// the newest 5 of them are kept. The file is renamed away in one atomic step (under the lock) and deleted,
     /// so it is absent afterwards. Lines that are not valid entries are skipped.
-    public func drain() throws -> [Entry] {
+    public func drain(now: Date = Date()) throws -> [Entry] {
         let fm = FileManager.default
         return try withLock {
             // A drain that stopped half way left its file behind; take it first, it holds the older lines.
@@ -99,6 +154,16 @@ public struct ShareInbox: Sendable {
                     }
                 }
                 try? fm.removeItem(at: url)
+            }
+            let oldest = now.addingTimeInterval(-Self.sharedLifetime)
+            entries.removeAll { $0.kind != .item && $0.createdAt < oldest }
+            var extra = entries.filter { $0.kind != .item }.count - Self.maxShared
+            if extra > 0 {
+                entries.removeAll { e in
+                    guard e.kind != .item, extra > 0 else { return false }
+                    extra -= 1
+                    return true
+                }
             }
             return Array(entries.suffix(Self.maxEntries))
         }
