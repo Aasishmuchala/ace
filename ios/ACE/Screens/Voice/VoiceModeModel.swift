@@ -22,6 +22,8 @@ final class VoiceModeModel {
     private(set) var replyButtons: [ACEButton] = []
     /// Identifies the last reply's buttons block, for `UsedBlocks`.
     private(set) var buttonsKey = "voice"
+    /// The last reply's message id: its device cards are the same cards as in Thread.
+    private(set) var replyID = ""
 
     let engine: any ConversationEngine
     let speech: any SpeechOutput
@@ -194,12 +196,13 @@ final class VoiceModeModel {
             return
         }
         let before = app.messages.last(where: { $0.role == .assistant })?.id
+        let message = replyID
         Task { [weak self] in
             guard let self else { return }
-            let ok = await self.app.run(button)
+            let ok = await self.app.run(button, in: message)
             switch button.action {
             case .device:
-                if let note = self.app.deviceNotes[button.id] {
+                if let note = self.app.deviceNotes.note(message: message, button: button.id) {
                     self.feed(.replyReady(speech: note, buttons: []))
                 } else {
                     self.feed(.replyFailed)
@@ -225,6 +228,7 @@ final class VoiceModeModel {
         }
         replyButtons = buttons
         buttonsKey = "voice#\(reply.id)"
+        replyID = reply.id
         let speech = SpokenText.from(reply.blocks, voice: { $0.action.allowsVoice })
         feed(.replyReady(speech: speech, buttons: buttons.map {
             VoiceTurn.Button(id: $0.id, label: $0.label, voice: $0.action.allowsVoice)

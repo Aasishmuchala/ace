@@ -100,6 +100,7 @@ final class DeviceTests: XCTestCase {
         XCTAssertFalse(element(app, "device.last").exists, "nothing recorded before a tap")
         tap(app, kind: "reminder")
         assertNote(app, kind: "reminder", "Added to Reminders.")
+        XCTAssertFalse(app.buttons["button.device:reminder:0"].isEnabled, "a card that added its reminder is off")
         assertLast(app, "reminder|Call the bank|2026-12-09|16:00")
     }
 
@@ -107,6 +108,7 @@ final class DeviceTests: XCTestCase {
         let app = launch(["-ACEDeviceFake"])
         tap(app, kind: "calendar_block")
         assertNote(app, kind: "calendar_block", "Added to your calendar.")
+        XCTAssertFalse(app.buttons["button.device:calendar_block:0"].isEnabled, "a card that added its block is off")
         assertLast(app, "calendar_block|Deck review|2026-12-08|10:30|45")
     }
 
