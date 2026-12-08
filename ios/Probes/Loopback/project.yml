@@ -1,0 +1,54 @@
+# XcodeGen spec for the loopback probe (T39). Not part of the ACE project; the generated project is not tracked.
+# It answers one question: can an iPhone app receive the ChatGPT sign-in callback on http://127.0.0.1:<port>/auth/callback
+# while the system sign-in sheet is open? Run against the OpenAI stand-in (scripts/openai-standin.mjs), never OpenAI.
+name: LoopbackProbe
+options:
+  bundleIdPrefix: com.aasish
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: NO
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  LoopbackProbe:
+    type: application
+    platform: iOS
+    sources:
+      - path: LoopbackProbe
+    settings:
+      base:
+        PRODUCT_NAME: LoopbackProbe
+        PRODUCT_BUNDLE_IDENTIFIER: com.aasish.ace.loopbackprobe
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_CFBundleDisplayName: LoopbackProbe
+    scheme:
+      testTargets:
+        - LoopbackProbeUITests
+      gatherCoverageData: false
+
+  LoopbackProbeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: LoopbackProbeUITests
+    dependencies:
+      - target: LoopbackProbe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aasish.ace.loopbackprobe.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: LoopbackProbe
