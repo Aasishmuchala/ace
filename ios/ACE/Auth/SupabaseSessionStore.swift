@@ -51,6 +51,20 @@ final class SupabaseSessionStore: SessionStore {
         isSignedIn = true
     }
 
+    /// A session in the answer means the project confirms mail automatically; none means a confirmation mail was
+    /// sent (the hosted project's setting). Every failure is thrown as a `SignUpError`.
+    func signUp(email: String, password: String) async throws -> SignUpOutcome {
+        let response: AuthResponse
+        do {
+            response = try await auth.signUp(email: email, password: password)
+        } catch {
+            throw SignUpError(error)
+        }
+        guard response.session != nil else { return .confirmEmail }
+        isSignedIn = true
+        return .signedIn
+    }
+
     func signOut() async {
         // `.local` ends this phone's session only. The library drops the stored session before it calls the
         // server, so a failed network call still leaves the app signed out.
