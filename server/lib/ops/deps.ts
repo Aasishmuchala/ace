@@ -5,7 +5,7 @@ import { createDomain } from '../domain';
 import { DEMO_NOW, seedDesign } from '../store/seed';
 import { getStore } from '../store';
 import { getSupabaseClient } from '../store/supabase';
-import type { EvalDeps } from './eval';
+import type { EvalDeps, MailEvalDeps } from './eval';
 import { rekeyed } from './rekey';
 import { sweepStaleUsers, type AdminUsers, type SelftestDeps } from './selftest';
 
@@ -127,6 +127,17 @@ export function realEvalDeps(): EvalDeps {
     store: getStore(),
     assistant: createLiveAssistant(),
     deskAssistant: (store, desk) => createLiveAssistant({ store: () => store, desk: () => desk }),
+    now: new Date(DEMO_NOW),
+    seed: (store, userId) => seedDesign(rekeyed(store), userId),
+  };
+}
+
+export function realMailEvalDeps(): MailEvalDeps {
+  return {
+    admin: realAdmin(),
+    store: getStore(),
+    // the fixed mailbox of the cases stands in for Gmail: no token of his is read and Gmail is never called
+    mailAssistant: (store, mail) => createLiveAssistant({ store: () => store, mail }),
     now: new Date(DEMO_NOW),
     seed: (store, userId) => seedDesign(rekeyed(store), userId),
   };
