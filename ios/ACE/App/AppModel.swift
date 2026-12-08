@@ -431,9 +431,11 @@ final class AppModel {
     // MARK: Session
 
     /// Signs out: first removes this phone's push token from the server (best effort, a few seconds at most), then
-    /// drops the session. `sessionEnded` (after a 401) skips the device call, which could not go through.
+    /// drops the session. `sessionEnded` (after a 401) skips the device call, which could not go through. Gmail is
+    /// disconnected too (its credential deleted, then revoked), so the next person to sign in finds no mail lent.
     func signOut(sessionEnded: Bool = false) async {
         if !sessionEnded { await PushRegistrar.shared.signOut() }
+        await MailSession.shared.disconnect()
         await session.signOut()
     }
 
