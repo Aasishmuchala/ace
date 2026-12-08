@@ -6,19 +6,24 @@ import UIKit
 /// link opening with recorders that succeed and show the last thing done as text in a hidden element `device.last`
 /// (`reminder|Call the bank|2026-12-09|16:00`). With `-ACEDeviceDeny` as well, every recorder answers as if access
 /// were refused or the other app were missing, and nothing is recorded. A Shortcut "comes back" by opening
-/// `ace://x/shortcut/ok?result=Done` a moment later, as the Shortcuts app would. A Release build has none of this.
+/// `ace://x/shortcut/ok?result=Done` a moment later, as the Shortcuts app would. With `-ACEDeviceGmailApp` (4.26) the
+/// mail composer cannot send and the Gmail link opens (`gmail|Render farm quote|...`); without it that link does not
+/// open. A Release build has none of this.
 @MainActor
 final class FakeDevice: DeviceSystem {
     private let deny: Bool
+    private let gmailApp: Bool
 
-    init(deny: Bool) {
+    init(deny: Bool, gmailApp: Bool = false) {
         self.deny = deny
+        self.gmailApp = gmailApp
     }
 
     static func fromLaunchArguments() -> FakeDevice? {
         let arguments = ProcessInfo.processInfo.arguments
         guard arguments.contains("-ACEDeviceFake") else { return nil }
-        return FakeDevice(deny: arguments.contains("-ACEDeviceDeny"))
+        return FakeDevice(deny: arguments.contains("-ACEDeviceDeny"),
+                          gmailApp: arguments.contains("-ACEDeviceGmailApp"))
     }
 
     func remindersAllowed() async -> Bool { !deny }
@@ -42,7 +47,7 @@ final class FakeDevice: DeviceSystem {
         return true
     }
 
-    var canSendMail: Bool { !deny }
+    var canSendMail: Bool { !deny && !gmailApp }
 
     func composeMail(subject: String, body: String) async -> Bool {
         record(["mail", subject, body])
@@ -69,6 +74,9 @@ final class FakeDevice: DeviceSystem {
                 try? await Task.sleep(for: .milliseconds(800))
                 if let back = URL(string: "ace://x/shortcut/ok?result=Done") { await UIApplication.shared.open(back) }
             }
+        case "googlegmail":
+            guard gmailApp else { return false }
+            record(["gmail", value("subject"), value("body")])
         case "mailto":
             record(["mail", value("subject"), value("body")])
         default:
