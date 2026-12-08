@@ -320,3 +320,326 @@ Checks after both merges: server `vitest run` 35 files, 523 tests; `tsc` 0; `nex
 
 The UI suite was not run: no app code changed. `swift test` fails in a fresh worktree until `scripts/sync-fixtures.sh`
 has copied the fixtures (they are not tracked under `ios/ACEKit/Tests`).
+
+## Stage 7: review of the risky paths (T53)
+
+Branch `t53`, cut from `main` at `48ffda5`, reviewed on 2026-12-09. The paths: ChatGPT sign-in on the phone, the
+relay, session access, voice, device actions, iPhone controls. This is a read-through of the code as it stands, with
+local tests and builds only. No simulator was booted and no UI test was run here. No call was made to the production
+server, Supabase, OpenAI, Google, Apple or the real desk, and no secret was read. `0006_single_owner.sql` is written
+and not applied, so statement 5 is from reading it. Stage 8 is partly built on top of this code; what belongs to its
+own review is under "For T72". T52 is not built yet.
+
+Each claim says how it was established: **read** (the code at the lines given), **test** (a test or build run here),
+or it is listed under "Needs production or the phone". Paths are relative to the repository root; line numbers are
+those of this branch after the two fixes.
+
+### Defects found and fixed (Stage 7)
+
+| # | Severity | Where | What went wrong | Fix |
+|---|---|---|---|---|
+| 1 | Low | `ios/ACE/App/LaunchOptions.swift:36-43` | A Release build reads no `-ACE…` argument (O7), but `UserDefaults` reads `-key value` launch arguments ahead of what the app stored, in every build. A Release build started with `-ace.shortcuts '("X")'` took that as the list of Shortcuts ACE may run (`ios/ACE/Device/ShortcutsStore.swift:19`), and `-ace.chatgpt.provider`, `-ace.chatgpt.model` and `-ace.chatgpt.welcomed` were obeyed the same way (`ios/ACE/ChatGPT/ChatGPTAccount.swift:108-109,127`). Shown on the Mac with a small program: started with `-ace.shortcuts '("Evil One")'` it read `["Evil One"]`. Needs a paired Mac and his unlocked phone, as O7 did. | `6c231af`: `LaunchDefaults.dropArguments()` (`ios/ACEKit/Sources/ACEKit/LaunchDefaults.swift`) empties the launch-argument domain, and the Release branch of `LaunchOptions.current`, the first app code a launch runs (`ios/ACE/App/ACEApp.swift:10`), calls it. Debug builds are unchanged, so UI tests may still pass `-ace.shortcuts`. Test: `ios/ACEKit/Tests/ACEKitTests/LaunchDefaultsTests.swift` (3 tests; all 3 failed with the drop taken out). `removeVolatileDomain(forName:)` was tried first and leaves the values readable; the domain has to be replaced with an empty one. |
+| 2 | Low | `ios/ACE/App/AppModel.swift:36,223-272`, `ios/ACE/Screens/Thread/MessageViews.swift:338-357` | The app kept the sentence under a device card by button id alone. Button ids start again in every reply (`device:{kind}:{n}`, `server/lib/rules/device.ts:97`), so after one tap on "Add reminder" every later reminder card in that app run showed "Added to Reminders." though he had not tapped it. Seen on the local stub: two "Remind me to …" messages give two replies whose buttons are both `device:reminder:0`. And a card that had added its reminder or calendar block stayed live, so a second tap added it twice (build-log note 13). | `87d62a6`: `DeviceCardNotes` (`ios/ACEKit/Sources/ACEKit/DeviceCardNotes.swift`) keeps the sentence by message and button and marks a card written once ACE itself added its reminder or calendar block. `AppModel.run(_:in:)` takes the message id and does nothing for a written card; the button is drawn off. Thread and voice mode pass the same message id, so they are the same card. Mail, Messages, a call, Maps and a Shortcut open something he finishes himself and stay live. The decision on note 13: lock after a success, for the app run, as reply and op buttons lock. Tests: `ios/ACEKit/Tests/ACEKitTests/DeviceCardNotesTests.swift` (6 tests; 4 failed against the old by-button-id behaviour) and the UI test `ios/ACEUITests/DeviceNoteTests.swift` (built here, not run: it needs a simulator and the local server). |
+
+### 1. No OpenAI token, authorize address with a token hint, or request body reaches the server's logs, the repo, the App Group, `UserDefaults` or the pasteboard: **holds**
+
+- Server logs (read): the server has three log lines, `server/lib/http.ts:97` (method, path without query, error name,
+  and for a store failure the method and the database code; `http.ts:76-93`), `server/lib/assistant/live.ts:769` (the
+  error name of a failed Claude call) and `server/lib/push/apns.ts:207` (status and reason). None takes a body, a
+  header or a token. The server never receives an OpenAI token: the relay's two bodies are `{text, shortcuts, shared,
+  model}` and `{turn, request_body, result}` (`server/lib/contract/endpoints.ts:74-97`).
+- Test: `server/test/assistant/relay-http.test.ts:112-131` (no `fetch`, no SDK client and no logging in the relay
+  modules and routes; no OpenAI host name in `server/lib` or `server/app`; no OAuth token field names) and
+  `server/test/assistant/device-relay.test.ts:271-281` (a relayed device turn logs nothing with a number in it) pass.
+- Repo (test): all 183 commits on every ref were searched for key-shaped text, file names only, in the way of the
+  earlier statement 1, with patterns for an Anthropic key, an OpenAI key, a Supabase secret key, a JWT, a private key
+  header, a Google access token, refresh token and client secret, and the stand-in's token prefix. The hits are
+  made-up values: `server/test/mcp/connector.test.ts`, the dummy key block in `server/test/push/apns.test.ts`,
+  `ya29.` test values in `ios/ACEKit/Tests/ACEKitTests/{ActionRunnerTests,MailTests}.swift` and
+  `server/test/http/not-ready.test.ts` (Stage 8), and the stand-in's own tokens in `scripts/openai-standin.mjs`,
+  `scripts/openai-standin-check.mjs` and `.router/STAGE7.md`. No file named like a secret store is in history.
+- Phone (read): the token record lives only in the Keychain, this device only, not synchronised, with no access group
+  (`ios/ACE/ChatGPT/ChatGPTKeychain.swift:32-35,50,56`). `UserDefaults` holds the provider, the model slug, the
+  "welcomed" flag (`ChatGPTAccount.swift:67,108-109,127-128,146`) and the Shortcut names (`ShortcutsStore.swift:19,37,54`).
+  The pasteboard and the share sheet are used in one place, for the connector key of Stage 1 to 6
+  (`ios/ACE/Settings/ConnectorSection.swift:142,174`). The App Group holds `snapshot.json` (today's date, counts and
+  item titles; `ios/ACEKit/Sources/ACEKit/WidgetSnapshot.swift:26-31`, written only when signed in and removed on
+  sign-out, `ios/ACE/Intents/AppHooks.swift:41-51,91-93`) and `inbox.jsonl` (shared lines). The app's three log lines
+  are compiled into Debug builds only (`ios/ACE/Push/PushRegistrar.swift:168-172`,
+  `ios/ACE/Voice/OnDeviceVoiceEngine.swift:197-201,281-283`).
+- The authorize address (read): built with `state`, `nonce` and the PKCE challenge
+  (`ios/ACE/ChatGPT/ChatGPTSignIn.swift:65-67`). `ChatGPTLinks.authorize` can add `id_token_hint` and `login_hint`
+  (`ios/ACEKit/Sources/ACEKit/ChatGPT/ChatGPTLinks.swift:105-111`); no caller in the app passes either. The app does
+  not log or store the address; it hands it to the system's sign-in sheet.
+- Build-log note 20 (what Apple's AppSSO log shows) could not be confirmed here: it needs a simulator or the phone (P13).
+
+### 2. The phone sends its token only to its two built-in hosts, and nothing the server returns can change that: **holds**
+
+- Read: the addresses hang from `ChatGPTConfig.production`, `https://auth.openai.com` and `https://api.openai.com`
+  (`ChatGPTLinks.swift:17-27`). The app uses that config unless a Debug build was given `-ACEOpenAIBase`
+  (`ios/ACE/ChatGPT/ChatGPTAccount.swift:10-29`). Every request that carries a token or a code is built from it:
+  the exchange and the keys (`ChatGPTSignIn.swift:117,129`), refresh, revoke and the model list
+  (`ChatGPTSession.swift:98,144,164`), and the model request (`OpenAITransport.swift:17-27`).
+- Read: what the ACE server returns to the relay is a `turn` and a `request_body`, or the finished reply
+  (`ios/ACEKit/Sources/ACEKit/Relay.swift:13-34,102-125`). There is no address in it, and the body is posted as it
+  is to the fixed address. The one URL session for OpenAI is ephemeral, keeps no cookie, cache or credential, and
+  refuses every redirect (`OpenAITransport.swift:67-90`). A token made against another issuer is dropped on launch
+  (`ChatGPTAccount.swift:98-101`).
+- Test: the Release binary holds `https://auth.openai.com`, `https://api.openai.com` and
+  `https://chatgpt.com/settings/usage` (the "Manage usage" page, opened in the browser with no token), no
+  `backend-api` and no stand-in port. The read of `-ACEOpenAIBase` is inside `#if DEBUG` (statement 8).
+- What the server can do: it writes the request body, so a server someone else controlled could spend his plan on its
+  own prompts. It could not get the token. That is the design of the relay (Decision 20), not a finding.
+- Only the phone can show that OpenAI's real sign-in admits ACE and that the token then goes nowhere else (P17).
+
+### 3. A forged or replayed `continue` cannot act for another user, pass the step cap, or skip a mask: **holds**
+
+- Read: the turn token is `v1.<payload>.<HMAC-SHA256>`; the MAC is compared in constant time before the payload is
+  inflated, and the payload is then checked against its schema, `step` from 1 to 5 included
+  (`server/lib/assistant/relay.ts:146,161-177`). `continue` refuses a token that does not open or names another
+  user, a `request_body` whose hash is not the signed one, and a turn older than 120 seconds on the real clock
+  (`relay.ts:391-396`). Every store call uses the session's user id, never the token's. The dev secret is used in
+  memory mode only; on Supabase with no `ACE_TURN_SECRET` the relay answers 503 (`relay.ts:190,216-217`).
+- The step cap: the step is inside the signed payload, a sixth body is never issued (`relay.ts:503`), and the format
+  fallback counts inside the five (`relay.ts:413`).
+- The masks: what a turn has done travels in the signed notes (`relay.ts:499-501`): the desk calls and the desk
+  source, the device cards, the Shortcut names. So `desk_turn`, `too_many` and "no card in a turn that read the desk"
+  hold across steps (`relay.ts:456-462,470-479`). A refusal is never acted on (`relay.ts:450`). No phone number
+  reaches a request body.
+- Test: `server/test/assistant/relay.test.ts:217-311` (a changed body, another user, a changed signature, a forged
+  payload, another secret, a skipped step, 120 seconds), `:313-341` (five requests, no sixth), `:559-614` (masks
+  unchanged, desk calls counted across steps, no number in any body) and
+  `server/test/assistant/device-relay.test.ts:171-218` (limits across relay steps) pass.
+- A replay by the session holder himself (build-log notes 1 and 6): inside the 120 seconds he can post the same
+  `continue` again. Its tools run again, a last step stores the two messages again, the per-turn counts start again
+  from the replayed token, and the daily cap is not asked again (it is checked when a turn starts). The tools of a
+  fifth answer run before the turn ends with `TooManyCalls`. None of this crosses to another user, a chain from any
+  token ends at step 5, and no model, desk or mail text can cause a replay; the app never retries a relay post
+  (`ios/ACEKit/Sources/ACEKit/ChatGPT/ChatGPTRelay.swift`). Recorded as O19.
+- The token is signed, not encrypted. The phone can read in it his own text and the resolved card inputs, a person's
+  number included (the note from T49). It goes to the phone and back to the server, never to OpenAI.
+- The notes also carry `mail` and `shared` since Stage 8: see "For T72".
+
+### 4. Session access: every query carries his own token, two requests never share a client, the server-only tables stay closed, and service access is byte-for-byte the old path: **holds**
+
+- Read: each request runs in its own scope (`server/lib/http.ts:40-41,125`). `requireUser` puts the verified token
+  in it only in session access (`server/lib/auth/index.ts:20-21`). Every query of the store goes through `db()`,
+  which in session access makes one client per request from the publishable key and that token
+  (`server/lib/store/supabase.ts:82-85,256-262`; `http.ts:55-60`), and with no token in scope throws `NotReadyError`.
+  The shared publishable client is used only to ask who a token belongs to and holds no session
+  (`server/lib/auth/session.ts:17-18`, `supabase.ts:71-78`).
+- The server-only tables and the reads across users: `serviceOnly()` throws before any query at 16 places
+  (`supabase.ts:264-266,290,452-608`). In the database they have row-level security, no policy and no grant for the
+  API roles (`supabase/migrations/0001_tables.sql:104-126`, `0002_rls.sql:72`, `0004_desk.sql:50-56`,
+  `0005_desk_gate.sql:24-27`), and `0006` changes no table, policy or grant.
+- Service access: the diff of `server/lib/store/supabase.ts` from before session access (`3660cb9^1`) to now removes
+  18 lines: three comment lines, four declarations (the client holder's type, the store's signature, the one-line
+  `db()` that returned the process's client, the signature of `ok`) and eleven `dbError(…)` calls that are now
+  `storeFailure(…)`. No line of a query is among them. In service access `db()` returns the same client, made the same
+  way (`supabase.ts:54-60,258`), `serviceOnly()` does nothing and `storeFailure` is exactly `dbError`
+  (`supabase.ts:119-125`).
+- Test: `server/test/store/session-access.test.ts:161-268` (two interleaved requests each use their own client, also
+  for work waiting in the per-user queue; a token never outlives its request), `:270-332` (server-only tables),
+  `:334-385` (a refused token is `unauthorized`, nothing in the log), `:387-424` (service access unchanged) and
+  `server/test/http/not-ready.test.ts:146-217,268-294` pass.
+- A real session against the hosted database is still to be seen (P16).
+
+### 5. The single-owner triggers: the first confirmed account wins, a second can neither be made nor confirmed, self-test users still work, a typed-wrong email does not lock him out: **open as O14**
+
+The triggers do what 4.17 says. That is from reading `supabase/migrations/0006_single_owner.sql`; the file is not
+applied and no database was touched here. What is open is who the first confirmed account is (O14) and the self-test
+exemption (O15).
+
+- Read: one `security definer` function with an empty search path, not callable by the API roles (`:29-58`). It
+  takes one advisory lock, so two sign-ups or two confirmations cannot both pass (`:39`). A new row is refused while
+  a confirmed account that is not a self-test user exists (`:45-53,61-63`). A confirmation is refused when another
+  such account exists (`:66-70`). His later sign-ins update other columns and do not fire it.
+- Self-test users: the server makes them through the admin API, already confirmed, with the address shape the
+  function lets through (`server/lib/ops/selftest.ts:33`, `server/lib/ops/deps.ts:21`).
+- A typed-wrong email: the mistyped account stays unconfirmed, so it does not count; he signs up again with the right
+  address and confirms that one. The mistyped one can then never be confirmed. The app shows the refusal as "ACE
+  already has its owner. Sign in instead." (`ios/ACE/Auth/SignUp.swift:23,45-46`; build-log note 8).
+- Not covered by the triggers, so they rest on settings in Supabase (P15): accounts with no confirmed email (phone or
+  anonymous sign-in) are never counted as the owner, and a sign-in through another provider arrives confirmed.
+- The check of 2026-12-08 against a throwaway local Postgres (`supabase/README.md:105`) was not repeated here.
+
+### 6. A device action runs only from a tap or the exact spoken label of a Reminders or Calendar button, a Shortcut only from his list, and no desk text can cause a device card: **fixed in 87d62a6**
+
+The statement itself held. The defect beside it was the sentence under a card he had not tapped, and the second tap
+(fix 2).
+
+- Read, the phone: the performer is reached only through `AppModel.run` (`ios/ACE/App/AppModel.swift:91,252`;
+  `ios/ACE/Device/DevicePerformer.swift:9-11`). `run` has three callers: a tap on a thread button
+  (`MessageViews.swift:369`), a tap on a card button elsewhere (`ios/ACE/Components/Buttons.swift:75`) and a spoken
+  label (`ios/ACE/Screens/Voice/VoiceModeModel.swift:202`). A link into the app runs nothing: `ace://voice` opens
+  voice mode, `ace://open/…` shows a screen, `ace://x/shortcut/…` only writes a sentence (`AppModel.swift:418-429`).
+  The App Intents open the app, read today's list or file an item (`ios/ACE/Intents/ACEIntents.swift:26-27,46,75`);
+  none runs a button.
+- The spoken label: only an op, a reply, a navigation, a reminder and a calendar block may be said
+  (`ios/ACEKit/Sources/ACEKit/Button.swift:86-96`); the match is equality after normalising, not "contains"
+  (`VoiceCommand.swift:7-10`, `VoiceTurn.swift:118-120`); the voice model checks `allowsVoice` again before it runs
+  (`VoiceModeModel.swift:194`).
+- A Shortcut: the server offers only a name from the list sent with the turn (`server/lib/assistant/live.ts:311-314`)
+  and the phone refuses a name that is not in his list (`DevicePerformer.swift:100-103`, `ShortcutsStore.swift:58`;
+  note 17). After fix 1 a Release build's list cannot come from a launch argument.
+- Desk text: `device_action` is refused once the turn has read the desk (`live.ts:498-501`), the desk read runs
+  first when both come in one answer (`live.ts:528-538`), and a card made before a later desk read is not drawn
+  (`server/lib/assistant/reply.ts:175-178`; the note from T49). The card is drawn by the server from its own
+  resolved inputs; a device button the model writes itself is refused.
+- Test: `server/test/assistant/device-relay.test.ts:161-248` (a model-written device button, `too_many`, `desk_turn`
+  in both orders and across steps, Shortcut names) and the package suites `VoiceCommandTests`, `VoiceTurnTests`,
+  `DeviceActionTests` and `DeviceCardNotesTests` pass. `DeviceTests` and `DeviceNoteTests` are the orchestrator's to run.
+- Across turns the guard is the prompt only: O16. A link from another app can write a sentence under his last
+  Shortcut card: O17. The lock does not outlive the app run: O20.
+
+### 7. The extensions hold no credential and make no call: **holds**
+
+- Read: `ios/ACEWidgets` and `ios/ACEShare` and the files compiled into them (`ios/project.yml:94-104,129-138`) name
+  no `URLSession`, `URLRequest`, `SecItem`, Keychain, `UserDefaults`, `LiveAPI` or Supabase (a search finds 0 lines).
+  The widget's side of `AskACEIntent` only hands `ace://voice` to the system (`ios/ACE/Intents/AskACEIntent.swift:12-16`).
+- Read: both entitlement files hold the App Group and nothing else, and no file in `ios` names a keychain access
+  group. The ChatGPT token (`ChatGPTKeychain.swift:32-35`) and the Supabase session (the library's default store,
+  `ios/ACE/Auth/SupabaseSessionStore.swift:27`) are Keychain items of the app alone, so an extension cannot read them.
+- Test: in the Release build both `.appex` binaries hold none of the Debug-only types and switch names searched for
+  in statement 8. They do hold ACEKit as a whole, so the OpenAI and Google host names and `LiveAPI`'s code are in
+  them; nothing in the extensions' sources reaches it.
+- The Stage 8 changes to the share extension are for T72. Only the phone can show the extensions running (note 27).
+
+### 8. Release builds read no launch argument and contain no stand-in address: **fixed in 6c231af**
+
+- Read: all 12 reads of `ProcessInfo.processInfo.arguments` in `ios/ACE` are inside `#if DEBUG`; there is no read of
+  the environment. The one way a launch argument still reached a Release build was `UserDefaults` (fix 1).
+- Test: `xcodebuild build … -configuration Release -destination 'generic/platform=iOS Simulator'` succeeds.
+  `strings -a` on `ACE.app/ACE` and both `.appex` binaries counts 0 for the stand-in ports (`:4391`, `:4392`,
+  `:4154`, `:4155`), for `backend-api`, for the nine types declared in Debug-only files (`FakeDevice`,
+  `DeviceLastProbe`, `SignInStub`, `StubSessionStore`, `StubServerProtocol`, `CalendarSeed`, `ScriptedVoiceEngine`,
+  `SilentSpeechOutput`, `VoiceModeLaunch`) and for the three Debug-only switch names long enough to show
+  (`-ACECalendarSeed`, `-ACEChatGPTReset`, `-ACEMailAccessToken`). The same search finds every one of the types and
+  switches in the Debug build. `setVolatileDomain:forName:` is in the Release binary (the drop of fix 1).
+- The limit of that search: an optimised Swift build keeps a text of 15 bytes or fewer inside the code, where
+  `strings` cannot see it. Of the app's 26 switch names 22 are that short (`-ACEOpenAIBase`, `-ACEDeviceFake` and
+  `-ACEDeviceDeny` among them), so for those a count of 0 proves nothing; the reading above is the evidence.
+- What the Release app does hold: `http://127.0.0.1:` (the sign-in callback's own address, by design),
+  `http://localhost:4127` (the fallback when the build's `ACEBaseURL` is not an address,
+  `ios/ACE/App/LaunchOptions.swift:77`), `-ACEFixtureDelay` and `-ACENow` (the parser of `LaunchOptions` is compiled
+  in and is given an empty list), `http://localhost:9999` (the Supabase library's own default) and the
+  `DevSessionStore` class, which Release never builds (`ios/ACE/Auth/SessionFactory.swift:12-15`). The Release app's
+  Info.plist has no transport exception, so a plain `http` request to `localhost` would be refused by the system.
+  Recorded as O21.
+- Still to be seen on a simulator: a Release build started with `-ace.shortcuts` shows an empty list (P14).
+
+### 9. The standing rule: no code path sends, deletes or pays: **holds**
+
+- Server (read): outbound calls are the Claude client (`server/lib/assistant/live.ts:631`), Apple push
+  (`server/lib/push/apns.ts:90`), Supabase, the desk reader and the self-test's own checks. The relay adds none
+  (statement 1). Stage 7 added one tool, `device_action`, which draws a card and does nothing else. The store deletes
+  what it did before Stage 7: a day's calendar blocks when his calendar is uploaded again, a push token, a desk
+  connection, and the self-test's own users. An item is never deleted; "drop" is a status. No payment code exists.
+- Phone (read): Reminders and Calendar are only added to (`ios/ACE/Device/SystemDevice.swift:29-36,59-66`); the one
+  removal of an event is in a Debug-only file (`ios/ACE/Calendar/CalendarSeed.swift:1,20`). Mail and Messages open
+  the system's composer with the draft and he presses send (`SystemDevice.swift:75-92`). A call goes through `tel:`,
+  which iOS asks him to confirm before it dials (to be seen on the phone, note 19). WhatsApp is still a `wa.me` link
+  (`ios/ACEKit/Sources/ACEKit/ActionRunner.swift:59-65`).
+- A Shortcut is the one place where the rule rests on him: a Shortcut on his list can itself send, delete or pay.
+  ACE runs it only from his list and only on his tap, with the input text the card shows.
+- Stage 8 adds, by design, one path that sends a mail on his tap: "For T72".
+
+### Build-log notes addressed to this review
+
+| Note | Outcome |
+|---|---|
+| 1, 6 | Statement 3 and O19. |
+| 2 | O15. |
+| 3 | Read: `needsRefresh` waits for `earliest_refresh_at` (`ios/ACEKit/Sources/ACEKit/ChatGPT/ChatGPTCredential.swift:109-112`); a 401 forces one refresh. Left as it is. |
+| 4 | The keys are fetched over TLS from the same host that issued the token, so a short key would have to come from OpenAI itself. Left as it is. |
+| 5 | O22: the report as `auth` also drops the tokens. |
+| 7, 9, 10 | Read; nothing to change in a review. Note 10 (a network failure mid-turn leaves the tools done and no stored reply) is inherent to the relay. |
+| 8 | Handled in the app (statement 5). |
+| 13 | Decided: lock after a success (fix 2). |
+| 17 | Confirmed (statement 6). |
+| 20 | P13. |
+| 21 | O18. |
+| T49's notes | Statements 3 and 6. |
+| T46's note | This review used no `git stash` and never called port 4127 or 4110. |
+
+### Needs production or the phone (Stage 7)
+
+- P13. Apple's AppSSO log (note 20). On a simulator, with the stand-in, sign in once while
+  `xcrun simctl spawn <device> log stream --level debug --predicate 'subsystem == "com.apple.AppSSO"'` runs. The
+  authorize address may show `state`, `nonce` and `code_challenge`; it must show no `code=`, no verifier, no token and
+  no `id_token_hint`.
+- P14. Fix 1 on iOS. Start the Release build in a simulator with `-ace.shortcuts '("Focus: Deep Work")'`: the
+  Shortcuts list in Settings is empty. The drop was run on the Mac only.
+- P15. Supabase Auth settings, before T55: "Confirm email" on; anonymous sign-ins off; phone sign-in off; no other
+  provider on. And the steps of O14.
+- P16. Session access for real: with no secret key in Vercel, `GET <url>/api/health` shows `"access":"session"`; a
+  state read works as him; the routes that need the secret key answer 503 `not_ready`. And `0006` after it is
+  applied, with the SQL in `supabase/README.md:107-124`.
+- P17. On the phone: OpenAI's real sign-in page admits ACE and the browser sheet hands the callback to the listener
+  (note 22); the Keychain item survives a restart.
+- P18. On the phone, fix 2: after "Added to Reminders." the button is off and a second tap adds nothing; an earlier
+  or later reminder card shows no sentence until it is tapped; in voice mode the label said twice adds once.
+- P19. The archive that goes on his phone: the `strings` search of statement 8.
+- P20. One day of the server log with the relay in use holds only the three line shapes of statement 1.
+- P21. `ACE_TURN_SECRET` is set in Vercel (name and length only).
+
+### Open findings (Stage 7)
+
+Not fixed here: each changes a contract shape or the plan, or needs a decision.
+
+| # | Severity | Where | What goes wrong | Proposed fix | Who decides |
+|---|---|---|---|---|---|
+| O14 | Medium | `supabase/migrations/0006_single_owner.sql:45-53,61-70` | The first confirmed account wins, whoever it is. From the moment sign-ups are open until his account is confirmed, anyone who has the project address and the publishable key (both are in the app) can: (a) make and confirm an account of their own, by sign-up or by a mailed sign-in link; they are then the owner and his sign-up is refused until that row is deleted in the dashboard; (b) sign up with his address and their password. Supabase Auth keeps an unconfirmed account as it is when the same address signs up again and only sends the mail again (`internal/api/signup.go` of supabase/auth: "do not update the user because we can't be sure of their claimed identity"), so his own click confirms an account that opens with their password and not with his. A mistyped address whose holder opens the link first is case (a). | No code. A short list for T55: keep sign-ups off until he has the phone in his hand; just before, check that `auth.users` holds no row but self-test ones and delete any other; he signs up, opens the link, and signs in at once with his own password (a refusal here means stop and delete that row); then check that the one confirmed row is his address and switch "Allow new users to sign up" off again. `supabase/README.md:93` and the setup guide then say so. | Orchestrator (the list); the owner (the switch) |
+| O15 | Low | `supabase/migrations/0006_single_owner.sql:36,41-43,50` | Anyone may sign up with an address of the self-test shape, also after the owner exists. While "Confirm email" is on such an account can never be confirmed (`.invalid` receives no mail), so it gets no session. With it off, each one is a working second account at once. The server's sweep removes only its own exact shape (`server/lib/ops/selftest.ts:35,56`), so a looser address the trigger also lets through stays for good. | Make the exemption need a mark only the server can set: the self-test creates its users with `app_metadata` `{"ace_selftest": true}` (`server/lib/ops/deps.ts:21`), and the function lets a row through, and leaves it out of the owner count, only when `raw_app_meta_data ->> 'ace_selftest'` is `true` as well. A public sign-up cannot set app metadata (to be confirmed against the Auth version in use). Changes 4.17 and the migration before it is applied. Switching sign-ups off (O14) closes it without code. | Orchestrator |
+| O16 | Low | `server/lib/assistant/prompt.ts:216-243`, `server/lib/assistant/live.ts:498-501` | The refusal of a device action covers the turn that read the desk. What that turn's reply quoted from the desk is stored, and the next turns replay it as ACE's own earlier words with the device tool and the change tools open. Only the prompt (`prompt.ts:44,57`) stands between a line typed into a desk task and a card. A card still needs his tap and shows what it will do; a Shortcut must be on his list. | Decide together with O4: either replay a reply that carried the desk's source line as a short placeholder, or keep `desk_turn` for the next turn as well. It costs "remind me about that" right after a desk answer. | The owner |
+| O17 | Low | `ios/ACE/App/AppModel.swift:425-427`, `ios/ACEKit/Sources/ACEKit/DeepLink.swift` | Links into the app can be opened by any app, or by a web page he lets through. `ace://x/shortcut/ok?result=<text>` writes "Shortcut finished: <text>" (120 characters) under the last Shortcut card he pressed, at any later time in the app run. `ace://voice` opens voice mode listening. Neither runs an action. | Take a Shortcut's answer once, and only within a few minutes of his tap (forget the waiting card after the first answer). Changes the wording of 4.16. | Orchestrator |
+| O18 | Low | `ios/ACE/ChatGPT/LoopbackListener.swift:110-114`, `ios/ACE/ChatGPT/ChatGPTSignIn.swift:92-96` | The sign-in listener stops at the first `GET /auth/callback`, whatever its `state` (note 21). A stray local request ends that attempt; no exchange is made and he taps again. | Give the listener the attempt's `state`; answer 404 to a callback with another and keep waiting until the right one or the five minutes. A check that today expects "a wrong state fails" would then expect "a wrong state is ignored". | Orchestrator |
+| O19 | Note | `server/lib/assistant/relay.ts:391-396` | A relay step posted again by the session holder runs again (statement 3). The server keeps no turn state by design, and in session access it has no table the same session could not also write. | Accept. If it ever matters, a server-only row per user with the turn's start and highest step seen would refuse it, which needs the secret key. | Orchestrator |
+| O20 | Low | `ios/ACE/App/AppModel.swift:36` | The lock of fix 2 lasts for the app run. After a restart an old "Add reminder" card is live again with no sentence, so a tap adds the reminder a second time. | Keep the written cards (message id and button id, the last 200) the way Stage 8 plans to keep sent replies (`ace.mail.sent`). | Orchestrator |
+| O21 | Note | `ios/ACE/App/LaunchOptions.swift:77`, `ios/ACE/Auth/SessionFactory.swift:32` | A Release build made with no production address falls back to `http://localhost:4127`, and carries the `DevSessionStore` class without ever building it. The system refuses the plain `http` request, so nothing is sent. | In Release, show "not set up" for a missing address, and put the class inside `#if DEBUG`. | Orchestrator |
+| O22 | Low | `ios/ACEKit/Sources/ACEKit/ChatGPT/ChatGPTRelay.swift:76-84,96-101`, `ios/ACE/ChatGPT/ChatGPTAccount.swift:165-167` | After a 401 from OpenAI, a refresh that could not be reached (no network, a 5xx from the token address, a cancelled task) is reported as `auth` (note 5), and `auth` makes the phone drop its tokens. A network failure at that moment signs him out of ChatGPT though the sign-in is still good, and he goes through the browser again. The session already tells the two apart (`ios/ACE/ChatGPT/ChatGPTSession.swift:112,124-133`: `refreshFailed` and `signInAgain`). No token leaves the phone because of it. | Let `PlanTokens.refreshed()` say which it was. Report the unreachable case as `transport` with no status and a code such as `refresh_failed`, so the server stores the `failed` sentence and the tokens stay; keep `auth` for a refused refresh and for a second 401. Changes the `PlanTokens` interface and adds a code under 4.14 rule 9. | Orchestrator |
+
+### For T72
+
+Stage 8 code that these statements also touch, not reviewed here. Statement 1: the lent Gmail token reaches the server
+by design, as the header `x-ace-mail` on six paths (`ios/ACEKit/Sources/ACEKit/LiveAPI.swift:13-16,173-176`); check
+that it reaches no log, no stored row and no signed note (`relay.ts:480-481` says the notes never hold it). Statement
+3: the signed notes now carry `mail` and `shared` (`relay.ts:274,279,483,501`), so the mail limits, the "outside turn"
+rule and the reply card must hold across steps and under a replayed step. Statement 6: `mail_reply` shares the run
+order and the `desk_turn` refusal with `device_action` (`live.ts:366,528`). Statement 7: the share extension's Stage 8
+changes and `SharedText`. Statement 8: `-ACEMailAccessToken` is absent from this Release build and present in the
+Debug one; the planned `ace.mail.sent` key is covered by fix 1; any switch the Google sign-in adds needs the same
+check. Statement 9: `server/lib/mail/gmail.ts:300` (`drafts/send`) is the one path that sends, on his tap in the reply
+sheet, which is not built yet.
+
+### Hand-offs
+
+Files other builders hold; nothing was changed in them.
+
+- HAND-OFF: `docs/SETUP.md` (T52 writes it; it is not in this branch), the part on his account: add the steps of O14
+  and the line "Keep 'Confirm email' on in Supabase Auth" (O15, note 2).
+- HAND-OFF: `docs/DEPLOY.md:20`: replace "Auth: sign-up is switched off; his one user was made by hand in the
+  dashboard (T13)." with "Auth: one owner (`0006_single_owner.sql`). Sign-ups are open only while he makes his account
+  in the app and are switched off again once it is confirmed; 'Confirm email' stays on."
+- HAND-OFF: `ios/ACEUITests/DeviceTests.swift:102`, after `assertNote(app, kind: "reminder", "Added to Reminders.")`:
+  add `XCTAssertFalse(app.buttons["button.device:reminder:0"].isEnabled, "a card that added its reminder is off")`;
+  and after line 109 the same for `button.device:calendar_block:0`. It covers the lock of fix 2 in fixture mode,
+  with no server. No existing test in that file taps a written card twice, so none needs a change.
+
+### Commands run (Stage 7)
+
+| Command | Result |
+|---|---|
+| `cd server && pnpm exec vitest run` | `Test Files  65 passed (65)`, `Tests  1533 passed (1533)` (the same as `main`; no server file changed) |
+| `cd server && pnpm exec tsc --noEmit` | exit 0 |
+| `cd server && pnpm exec next build` | `Compiled successfully`, 24 API routes listed, exit 0 |
+| `sh scripts/sync-fixtures.sh && swift test --package-path ios/ACEKit` | `Test run with 461 tests in 33 suites passed` and `Executed 75 tests, with 0 failures` (452 and 75 on `main`; 9 new) |
+| `node scripts/openai-standin-check.mjs` | `standin: 31 checks pass` (its stand-in held to port 4154) |
+| `node scripts/google-standin-check.mjs` | `google-standin: 41 checks pass` (its stand-in held to port 4155) |
+| `cd ios && xcodegen generate --quiet && xcodebuild build-for-testing -project ACE.xcodeproj -scheme ACE -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData` | `** TEST BUILD SUCCEEDED **` (the Debug app and the UI tests, `DeviceNoteTests` included; nothing was run) |
+| `cd ios && xcodebuild build -project ACE.xcodeproj -scheme ACE -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData` | `** BUILD SUCCEEDED **` (for the `strings` search of statement 8; no simulator was booted) |
+| `ACE_PORT=4153 sh scripts/dev.sh`, then two `POST /api/assistant` with "Remind me to …" | Two assistant messages with different ids, both with the button `device:reminder:0` (the premise of fix 2). Stopped by port afterwards. |
+
+The UI suite was not run here. The orchestrator runs UI-ALL; the classes that touch the changed code are
+`DeviceNoteTests` (new; needs `TEST_RUNNER_ACE_LIVE_URL`, otherwise it is skipped), `DeviceTests`, `ThreadTests` and
+`VoiceModeTests`. A hidden check that taps "Add reminder" twice on one card now gets one reminder, not two.
