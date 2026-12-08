@@ -152,7 +152,8 @@ struct LiveAPITests {
     @Test("send posts text and the shortcut names when there are some")
     func sendShortcuts() async throws {
         StubProtocol.register("send-sc", .init(status: 200, body: try assistantBody()))
-        let reply = try await makeAPI(key: "send-sc").send(text: "Run focus", shortcuts: ["Focus: Deep Work", "Log"])
+        let reply = try await makeAPI(key: "send-sc").send(text: "Run focus", shortcuts: ["Focus: Deep Work", "Log"],
+                                                                   shared: nil)
         #expect(reply.assistantMessage.id == "msg-thread-02")
         let req = try #require(StubProtocol.requests("send-sc").first)
         #expect(req.url?.path == "/api/assistant")
@@ -164,10 +165,22 @@ struct LiveAPITests {
     @Test("send leaves shortcuts out when the list is empty")
     func sendNoShortcuts() async throws {
         StubProtocol.register("send-none", .init(status: 200, body: try assistantBody()))
-        _ = try await makeAPI(key: "send-none").send(text: "Hi", shortcuts: [])
+        _ = try await makeAPI(key: "send-none").send(text: "Hi", shortcuts: [], shared: nil)
         let req = try #require(StubProtocol.requests("send-none").first)
         let sent = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
         #expect(sent?.keys.sorted() == ["text"])
     }
-}
 
+    @Test("send posts shared text as {from, title, text} beside his words")
+    func sendShared() async throws {
+        StubProtocol.register("send-shared", .init(status: 200, body: try assistantBody()))
+        _ = try await makeAPI(key: "send-shared").send(
+            text: "Read this chat and file what needs me.", shortcuts: [],
+            shared: SharedText(from: .whatsapp, title: "Ravi Kumar", text: "8 Dec 09:15 Ravi Kumar: Hello"))
+        let req = try #require(StubProtocol.requests("send-shared").first)
+        let sent = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
+        #expect(sent?.keys.sorted() == ["shared", "text"])
+        #expect(sent?["shared"] as? [String: String]
+            == ["from": "whatsapp", "title": "Ravi Kumar", "text": "8 Dec 09:15 Ravi Kumar: Hello"])
+    }
+}

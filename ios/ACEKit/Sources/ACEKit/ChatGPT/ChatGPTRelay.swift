@@ -5,7 +5,7 @@ import Foundation
 // passed on byte for byte.
 
 public protocol RelayServer: Sendable {
-    func start(text: String, shortcuts: [String], model: String?) async throws -> RelayStep
+    func start(text: String, shortcuts: [String], model: String?, shared: SharedText?) async throws -> RelayStep
     func next(turn: String, requestBody: String, result: RelayResult) async throws -> RelayStep
 }
 
@@ -28,8 +28,9 @@ public enum RelayError: Error, Sendable, Hashable {
 }
 
 extension LiveAPI: RelayServer {
-    public func start(text: String, shortcuts: [String], model: String?) async throws -> RelayStep {
-        try await relayStart(text: text, shortcuts: shortcuts, model: model)
+    public func start(text: String, shortcuts: [String], model: String?, shared: SharedText?) async throws
+        -> RelayStep {
+        try await relayStart(text: text, shortcuts: shortcuts, model: model, shared: shared)
     }
 
     public func next(turn: String, requestBody: String, result: RelayResult) async throws -> RelayStep {
@@ -51,7 +52,8 @@ public struct RelayClient: Sendable {
         self.tokens = tokens
     }
 
-    public func send(text: String, shortcuts: [String] = [], model: String? = nil) async throws
+    public func send(text: String, shortcuts: [String] = [], model: String? = nil, shared: SharedText? = nil)
+        async throws
         -> (AssistantResponse, relayError: String?) {
         var token: String
         do {
@@ -61,7 +63,7 @@ public struct RelayClient: Sendable {
         } catch {
             throw RelayError.notConnected
         }
-        var step = try await server.start(text: text, shortcuts: shortcuts, model: model)
+        var step = try await server.start(text: text, shortcuts: shortcuts, model: model, shared: shared)
         var runs = 0
         while true {
             switch step {

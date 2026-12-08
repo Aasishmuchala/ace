@@ -19,6 +19,13 @@ struct ShellView: View {
                 .environment(model)
                 .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: mailReplyPresented) {
+            if let action = model.mailReply {
+                makeMailReplySheet(action: action)
+                    .environment(model)
+                    .preferredColorScheme(.dark)
+            }
+        }
         .fullScreenCover(isPresented: voicePresented) {
             makeVoiceModeScreen()
                 .environment(model)
@@ -30,6 +37,12 @@ struct ShellView: View {
     private var settingsPresented: Binding<Bool> {
         let model = model
         return Binding(get: { model.isSettingsPresented }, set: { model.isSettingsPresented = $0 })
+    }
+
+    /// The reply sheet is up while `AppModel.mailReply` is set; dismissing it clears it.
+    private var mailReplyPresented: Binding<Bool> {
+        let model = model
+        return Binding(get: { model.mailReply != nil }, set: { if !$0 { model.closeMailReply() } })
     }
 
     private var voicePresented: Binding<Bool> {

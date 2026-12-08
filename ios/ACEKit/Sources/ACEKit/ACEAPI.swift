@@ -10,8 +10,9 @@ public protocol ACEAPI: Sendable {
     func state() async throws -> ACEState
     /// `POST /api/action {op, args}`
     func action(_ call: OpCall) async throws -> ActionResponse
-    /// `POST /api/assistant {text, shortcuts?}`; `shortcuts` are the names of his Shortcuts ACE may run (4.15).
-    func send(text: String, shortcuts: [String]) async throws -> AssistantResponse
+    /// `POST /api/assistant {text, shortcuts?, shared?}`; `shortcuts` are the names of his Shortcuts ACE may run
+    /// (4.15); `shared` is text he shared from another app (4.24), sent only when present.
+    func send(text: String, shortcuts: [String], shared: SharedText?) async throws -> AssistantResponse
     /// `GET /api/messages?before=&limit=`; `before` is a message's `created_at`; nil gives the newest page.
     func messages(before: String?, limit: Int) async throws -> MessagesPage
     /// `PUT /api/calendar`; replaces the blocks of each listed day.
@@ -34,6 +35,13 @@ public protocol ACEAPI: Sendable {
     func deskRefresh() async throws -> ACEState
     /// `DELETE /api/desk`: forgets the key and the digest.
     func deskDisconnect() async throws -> ACEState
+    /// `POST /api/mail/thread {thread_id}`: who a reply to the thread goes to (contract 4.21).
+    func mailThread(threadID: String) async throws -> MailThread
+    /// `POST /api/mail/draft {thread_id, basis, body, all}`: makes one Gmail draft; the server works out the
+    /// recipients again from the thread.
+    func mailDraft(threadID: String, basis: String, body: String, all: Bool) async throws -> MailDraft
+    /// `POST /api/mail/send {draft_id, ticket}`: sends that draft once; a repeat answers `mail_gone`.
+    func mailSend(draftID: String, ticket: String) async throws
 }
 
 extension ACEAPI {

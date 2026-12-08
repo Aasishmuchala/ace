@@ -75,15 +75,18 @@ public enum ACEAction: Sendable, Hashable, Codable {
     case navigate(ScreenName)
     /// Done on the phone only on his tap (contract 4.15); `then` runs after it is done or opened.
     case device(DeviceAction, then: OpCall?)
+    /// Opens the reply sheet (contract 4.21); nothing leaves the phone until he taps Send or Save there.
+    case mailReply(MailReplyAction)
 
     enum CodingKeys: String, CodingKey { case type, op, args, text, url, then, screen, device }
 
     /// True when a spoken button label may trigger it in voice mode (contract 4.16): ops, replies, navigation, and
-    /// the two device writes he names aloud (Add reminder, Add to calendar). Everything else needs a tap.
+    /// the two device writes he names aloud (Add reminder, Add to calendar). Everything else needs a tap; a mail reply
+    /// is never triggered by voice (4.26).
     public var allowsVoice: Bool {
         switch self {
         case .op, .reply, .navigate: true
-        case .openURL: false
+        case .openURL, .mailReply: false
         case .device(let action, _):
             switch action {
             case .reminder, .calendarBlock: true
@@ -110,6 +113,8 @@ public enum ACEAction: Sendable, Hashable, Codable {
         case "device":
             self = .device(try c.decode(DeviceAction.self, forKey: .device),
                            then: try c.decodeIfPresent(OpCall.self, forKey: .then))
+        case "mail_reply":
+            self = .mailReply(try MailReplyAction(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: c,
                                                    debugDescription: "Unknown action type \(type)")
@@ -137,6 +142,9 @@ public enum ACEAction: Sendable, Hashable, Codable {
             try c.encode("device", forKey: .type)
             try c.encode(action, forKey: .device)
             try c.encode(then, forKey: .then)
+        case .mailReply(let action):
+            try c.encode("mail_reply", forKey: .type)
+            try action.encode(to: encoder)
         }
     }
 }

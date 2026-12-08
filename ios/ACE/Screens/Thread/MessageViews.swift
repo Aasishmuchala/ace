@@ -295,7 +295,8 @@ final class UsedBlocks {
 /// A `buttons` block: 44 high, 6 apart, each hugging its label with 14 pt sides; primary ivory or outline.
 /// Every press goes through `AppModel.run`. A `reply` or `op` press disables the block's buttons at once;
 /// a failed op enables them again (a failed reply keeps them: the retry lives on its bubble). A device button's
-/// outcome sentence (`AppModel.deviceNotes`) is drawn under the block.
+/// outcome sentence (`AppModel.deviceNotes`) is drawn under the block. A mail reply card that was sent
+/// (`MailSentStore`) has its button off and "Sent." under it.
 struct BlockButtonsView: View {
     @Environment(AppModel.self) private var model
     @Environment(UsedBlocks.self) private var used
@@ -307,7 +308,7 @@ struct BlockButtonsView: View {
         VStack(alignment: .leading, spacing: 8) {
             row
             ForEach(buttons) { button in
-                if let note = model.deviceNotes[button.id] {
+                if let note = note(for: button) {
                     Text(verbatim: note)
                         .textStyle(ACEType.detail)
                         .foregroundStyle(ACEColor.muted)
@@ -331,11 +332,22 @@ struct BlockButtonsView: View {
                 }
                 .buttonStyle(ACEButtonStyle(kind: .init(button.style),
                                             sidePadding: button.label.isEmpty ? 0 : ACEButtonStyle.labelSidePadding))
-                .disabled(used.keys.contains(key) || model.busyButtonIDs.contains(button.id))
+                .disabled(used.keys.contains(key) || model.busyButtonIDs.contains(button.id)
+                          || isSentReply(button))
                 .accessibilityIdentifier("button.\(button.id)")
                 .accessibilityLabel(button.label.isEmpty ? "Send" : button.label)
             }
         }
+    }
+
+    /// True for a mail reply card whose reply went out.
+    private func isSentReply(_ button: ACEButton) -> Bool {
+        if case .mailReply = button.action { MailSentStore.isSent(button.id) } else { false }
+    }
+
+    /// The sentence under a button: "Sent." for a sent reply card, else the device note.
+    private func note(for button: ACEButton) -> String? {
+        isSentReply(button) ? "Sent." : model.deviceNotes[button.id]
     }
 
     private func press(_ button: ACEButton) {
@@ -344,7 +356,7 @@ struct BlockButtonsView: View {
         switch button.action {
         case .reply: locks = true; isOp = false
         case .op: locks = true; isOp = true
-        case .openURL, .navigate, .device: locks = false; isOp = false
+        case .openURL, .navigate, .device, .mailReply: locks = false; isOp = false
         }
         if locks { used.use(key) }
         Task {

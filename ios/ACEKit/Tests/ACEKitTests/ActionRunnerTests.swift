@@ -143,6 +143,50 @@ struct ActionRunnerTests {
             Issue.record("a maps link must still be refused as open_url")
         }
     }
+
+    // MARK: Mail replies
+
+    static let mailReply = MailReplyAction(threadID: "19b0c1d2e3f40001", toName: "Arun Mehta",
+                                           subject: "Re: Render farm quote",
+                                           body: "Thanks Arun. Confirmed for 40 nodes.\nWill sign today.", others: 0,
+                                           send: true)
+
+    @Test("a mail reply button is a mail reply step carrying its action")
+    func mailReplyStep() {
+        #expect(ActionRunner.step(for: button(.mailReply(Self.mailReply))) == .mailReply(Self.mailReply))
+    }
+
+    @Test("running a mail reply hands the action back and calls nothing, opens nothing, performs nothing")
+    func mailReplyMakesNoCall() async throws {
+        let opened = URLRecorder()
+        let performed = ActionRecorder()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        config.httpAdditionalHeaders = ["x-test-key": "runner-mail"]
+        StubProtocol.register("runner-mail", .init(status: 200, body: Data("{}".utf8)))
+        let api = LiveAPI(baseURL: URL(string: "http://localhost:4127")!, session: URLSession(configuration: config),
+                          mailToken: { "ya29.test-token-0123456789" }, token: { "dev" })
+        let runner = ActionRunner(api: api, openURL: { url in await opened.add(url); return true }) { action in
+            await performed.add(action)
+            return DeviceOutcome(done: true)
+        }
+        guard case .mailReply(let action) = try await runner.run(button(.mailReply(Self.mailReply))) else {
+            Issue.record("expected mailReply"); return
+        }
+        #expect(action == Self.mailReply)
+        #expect(StubProtocol.requests("runner-mail").isEmpty)
+        #expect(await opened.urls.isEmpty)
+        #expect(await performed.actions.isEmpty)
+    }
+
+    @Test("a mail reply is never triggered by voice, whatever it holds")
+    func mailReplyNoVoice() {
+        var noSend = Self.mailReply
+        noSend.send = false
+        noSend.others = 3
+        #expect(ACEAction.mailReply(Self.mailReply).allowsVoice == false)
+        #expect(ACEAction.mailReply(noSend).allowsVoice == false)
+    }
 }
 
 
