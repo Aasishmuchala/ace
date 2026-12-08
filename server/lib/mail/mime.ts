@@ -14,12 +14,15 @@ export function replySubject(s: string): string {
   return t === '' ? 'Re:' : `Re: ${t}`;
 }
 
-/** Plain ASCII stays; otherwise B-encoded words of at most 75 characters, split between characters, joined by a space. */
+/**
+ * Plain printable ASCII stays on one line. Otherwise B-encoded words of at most 42 bytes (so the first line with
+ * "Subject: " stays inside 78 characters), split between characters, joined by CRLF SPACE (a folded header).
+ */
 export function encodeSubject(s: string): string {
   if (/^[\x20-\x7e]*$/.test(s)) return s;
   const words: string[] = [];
   let cur: number[] = [];
-  const MAX_BYTES = 45; // 60 base64 characters + 12 of "=?UTF-8?B?" and "?=" = 72
+  const MAX_BYTES = 42; // 56 base64 characters + 12 of "=?UTF-8?B?" and "?=" = 68
   const push = () => {
     if (cur.length) words.push(`=?UTF-8?B?${Buffer.from(cur).toString('base64')}?=`);
     cur = [];
@@ -30,7 +33,15 @@ export function encodeSubject(s: string): string {
     cur.push(...b);
   }
   push();
-  return words.join(' ');
+  return words.join('\r\n ');
+}
+
+const FOLD_AT = 78;
+
+/** `sep` joins the values on one line; when the whole header line would pass 78 characters, `fold` joins them instead. */
+function joinFolded(name: string, values: string[], sep: string, fold: string): string {
+  const one = values.join(sep);
+  return `${name}: ${one}`.length > FOLD_AT ? values.join(fold) : one;
 }
 
 export interface ReplyInput {
@@ -55,11 +66,11 @@ export function buildReply(input: ReplyInput): { mime: string; raw: string } {
   for (const r of references) noBreak('references', r);
   if (to.length === 0) throw new Error('no recipient');
 
-  const headers = [`To: ${to.join(', ')}`];
-  if (cc.length) headers.push(`Cc: ${cc.join(', ')}`);
+  const headers = [`To: ${joinFolded('To', to, ', ', ',\r\n ')}`];
+  if (cc.length) headers.push(`Cc: ${joinFolded('Cc', cc, ', ', ',\r\n ')}`);
   headers.push(`Subject: ${encodeSubject(subject)}`);
   if (inReplyTo) headers.push(`In-Reply-To: ${inReplyTo}`);
-  if (references.length) headers.push(`References: ${references.join(' ')}`);
+  if (references.length) headers.push(`References: ${joinFolded('References', references, ' ', '\r\n ')}`);
   headers.push(
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset="UTF-8"',
