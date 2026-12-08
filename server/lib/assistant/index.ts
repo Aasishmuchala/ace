@@ -25,6 +25,38 @@ export function dailyTurns(): number {
 /** The UTC instant an IST day starts (IST is UTC+05:30 all year). */
 const istDayStart = (day: string): string => new Date(Date.parse(`${day}T00:00:00+05:30`)).toISOString();
 
+/** True when the user's assistant turns for the IST day of `now` have reached the cap. */
+export async function dailyCapReached(store: Store, userId: string, now: Date, cap: () => number = dailyTurns): Promise<boolean> {
+  const day = istDay(now);
+  const used = await store.countMessages(userId, {
+    role: 'assistant',
+    origin: 'chat',
+    from: istDayStart(day),
+    to: istDayStart(addDays(day, 1)),
+  });
+  return used >= cap();
+}
+
+/** Stores his message at `now`, then a fixed reply one millisecond later (so it always sorts after the question). */
+export async function storeFixedReply(
+  store: Store,
+  userId: string,
+  text: string,
+  now: Date,
+  reply: string,
+  error: string,
+): Promise<{ userMessage: Message; assistantMessage: Message }> {
+  const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: now.toISOString() });
+  const assistantMessage = await store.insertMessage(userId, {
+    role: 'assistant',
+    origin: 'chat',
+    blocks: [{ type: 'text', text: reply }],
+    usage: { input: 0, output: 0, cache_read: 0, cache_write: 0, model: null, ms: 0, calls: 0, stop: null, tools: [], error },
+    created_at: new Date(now.getTime() + 1).toISOString(),
+  });
+  return { userMessage: toMessage(userMessage), assistantMessage: toMessage(assistantMessage) };
+}
+
 /**
  * The daily cap on assistant turns, around any assistant. A turn is one stored chat reply of the assistant; once
  * the user's count for the IST day of `now` has reached the cap, his message is stored as usual and the fixed
@@ -34,32 +66,32 @@ export function withDailyCap(inner: Assistant, storeOf: () => Store = getStore, 
   return {
     async reply(userId, text, now) {
       const store = storeOf();
-      const day = istDay(now);
-      const used = await store.countMessages(userId, {
-        role: 'assistant',
-        origin: 'chat',
-        from: istDayStart(day),
-        to: istDayStart(addDays(day, 1)),
-      });
-      if (used < cap()) return inner.reply(userId, text, now);
-
-      const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: now.toISOString() });
-      const assistantMessage = await store.insertMessage(userId, {
-        role: 'assistant',
-        origin: 'chat',
-        blocks: [{ type: 'text', text: DAILY_CAP_TEXT }],
-        usage: { input: 0, output: 0, cache_read: 0, cache_write: 0, model: null, ms: 0, calls: 0, stop: null, tools: [], error: 'DailyCap' },
-        // one millisecond later, so the reply always sorts after the question
-        created_at: new Date(now.getTime() + 1).toISOString(),
-      });
-      return { userMessage: toMessage(userMessage), assistantMessage: toMessage(assistantMessage) };
+      if (!(await dailyCapReached(store, userId, now, cap))) return inner.reply(userId, text, now);
+      return storeFixedReply(store, userId, text, now, DAILY_CAP_TEXT, 'DailyCap');
     },
   };
 }
 
-const capped = { live: withDailyCap(liveAssistant), stub: withDailyCap(stubAssistant) };
+/** The fixed reply when the server has no model key (4.13): the ChatGPT plan is then the way in. */
+export const NOT_CONNECTED_TEXT = 'The assistant is not connected. Connect ChatGPT in Settings.';
 
-/** Chooses the assistant by `ACE_ASSISTANT` (`stub` by default, `live`), behind the daily cap. */
+/** `ACE_ASSISTANT=live` with no `ANTHROPIC_API_KEY`: stores his message and the fixed reply, with no model call. */
+export function notConnectedAssistant(storeOf: () => Store = getStore): Assistant {
+  return {
+    reply: (userId, text, now) => storeFixedReply(storeOf(), userId, text, now, NOT_CONNECTED_TEXT, 'NotConnected'),
+  };
+}
+
+const capped = { live: withDailyCap(liveAssistant), stub: withDailyCap(stubAssistant), none: withDailyCap(notConnectedAssistant()) };
+
+/** True when the Claude path has its key. Read at call time; the key itself is never kept or logged. */
+const hasAnthropicKey = (): boolean => (process.env.ANTHROPIC_API_KEY ?? '').trim() !== '';
+
+/**
+ * Chooses the assistant by `ACE_ASSISTANT` (`stub` by default, `live`), behind the daily cap. `live` without
+ * `ANTHROPIC_API_KEY` is the not-connected assistant.
+ */
 export function getAssistant(): Assistant {
-  return assistantMode() === 'live' ? capped.live : capped.stub;
+  if (assistantMode() !== 'live') return capped.stub;
+  return hasAnthropicKey() ? capped.live : capped.none;
 }

@@ -27,7 +27,7 @@ import { deskReader, type DeskReader } from '../desk';
 import { logToolFailure, toMessage } from '../http';
 import { istDay } from '../rules';
 import { getStore } from '../store';
-import type { Store } from '../store/types';
+import type { Store, StoredMessage } from '../store/types';
 import type { Assistant } from './index';
 import { stateBlock, SYSTEM_PROMPT, turnMessages } from './prompt';
 import { buildBlocks, failureBlocks, parseReply, REPLY_FORMAT } from './reply';
@@ -71,7 +71,7 @@ export interface TurnUsage {
 
 /* ---- Tools: every argument is validated before use; the user id always comes from the session ---- */
 
-type ToolOutcome =
+export type ToolOutcome =
   | { ok: true; result: unknown; isError?: boolean }
   | { ok: false; error: string; message: string; details?: Record<string, unknown> };
 
@@ -82,7 +82,8 @@ export interface DeskTurn {
   source: string | null;
 }
 
-interface ToolEnv {
+/** What a tool call runs with. Both providers build one per turn (the relay once per step, from the turn's notes). */
+export interface ToolEnv {
   store: Store;
   domain: Domain;
   userId: string;
@@ -90,6 +91,10 @@ interface ToolEnv {
   /** The only way to the desk. Optional so item-tool tests need not pass one; a missing reader answers desk_not_connected. */
   desk?: DeskReader;
   deskTurn?: DeskTurn;
+  /** Device cards made in this turn (4.15). T49 fills it; the relay carries it between steps in the turn's notes. */
+  device?: unknown[];
+  /** The names of his Shortcuts ACE may run, as the phone sent them (4.14). T49 reads it. */
+  shortcuts?: string[];
 }
 
 /** Desk tool calls allowed in one turn (4.8); the next gets the error result `desk_busy` without a desk call. */
@@ -227,7 +232,44 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
   }
 }
 
+/** A tool outcome as the text the model reads (a Claude `tool_result` content, an OpenAI `function_call_output`). */
+export function toolResultText(out: ToolOutcome): string {
+  return out.ok
+    ? JSON.stringify(out.result)
+    : JSON.stringify({ error: out.error, message: out.message, ...(out.details ? { details: out.details } : {}) });
+}
+
 /* ---- The turn ---- */
+
+/** What both providers send before his words: the replayed history and the `<state>` block. */
+export interface PreparedTurn {
+  history: StoredMessage[];
+  stateText: string;
+}
+
+/**
+ * The preparation of one turn, shared by the Claude path and the relay: the last `HISTORY` stored messages before
+ * `now` (never the message being answered), the day's rollover, then the open items, people and state as the
+ * `<state>` block. The block holds no desk data and no phone numbers.
+ */
+export async function prepareTurn(store: Store, domain: Domain, userId: string, now: Date): Promise<PreparedTurn> {
+  const { messages: history } = await store.listMessages(userId, { before: now.toISOString(), limit: HISTORY });
+  await domain.ensureRollover(userId, now);
+  const [items, people, state] = await Promise.all([
+    store.listItems(userId, { status: 'open' }),
+    store.listPeople(userId),
+    getState(store, userId, now, { forApp: false }),
+  ]);
+  const stateText = stateBlock({
+    now,
+    items,
+    people,
+    freeMinutes: state.brief.day.free_minutes,
+    neededMinutes: state.brief.day.needed_minutes,
+    calendarKnown: state.brief.day.calendar_known,
+  });
+  return { history, stateText };
+}
 
 export interface LiveAssistantOptions {
   /** Builds the SDK client for one turn. Default: a real client keyed from `ANTHROPIC_API_KEY` at call time. */
@@ -298,8 +340,7 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
       const model = opts.model ?? process.env.ACE_MODEL ?? DEFAULT_MODEL;
       const usage: TurnUsage = { input: 0, output: 0, cache_read: 0, cache_write: 0, model, ms: 0, calls: 0, stop: null, tools: [] };
 
-      // History first, so it never contains the message being answered.
-      const { messages: history } = await store.listMessages(userId, { before: now.toISOString(), limit: HISTORY });
+      // History is read strictly before `now`, so it never contains the message being answered.
       const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: now.toISOString() });
 
       // One clock for the whole turn: when it runs out the pending model call is dropped and nothing further runs.
@@ -308,20 +349,7 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
       const signal = clock.signal;
 
       const runTurn = async (): Promise<Block[]> => {
-        await domain.ensureRollover(userId, now);
-        const [items, people, state] = await Promise.all([
-          store.listItems(userId, { status: 'open' }),
-          store.listPeople(userId),
-          getState(store, userId, now, { forApp: false }),
-        ]);
-        const stateText = stateBlock({
-          now,
-          items,
-          people,
-          freeMinutes: state.brief.day.free_minutes,
-          neededMinutes: state.brief.day.needed_minutes,
-          calendarKnown: state.brief.day.calendar_known,
-        });
+        const { history, stateText } = await prepareTurn(store, domain, userId, now);
         const messages = turnMessages(history, stateText, text);
         const client = makeClient();
         // The desk is reached only through the reader, only inside a tool call; the state block holds no desk data.
@@ -355,15 +383,11 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
               if (signal.aborted) throw new TurnTimeout();
               const out = await within(runTool(env, c.name, c.input), signal);
               usage.tools.push({ name: c.name, ok: out.ok && !out.isError });
+              const content = toolResultText(out);
               results.push(
                 out.ok
-                  ? { type: 'tool_result', tool_use_id: c.id, content: JSON.stringify(out.result), ...(out.isError ? { is_error: true } : {}) }
-                  : {
-                      type: 'tool_result',
-                      tool_use_id: c.id,
-                      is_error: true,
-                      content: JSON.stringify({ error: out.error, message: out.message, ...(out.details ? { details: out.details } : {}) }),
-                    },
+                  ? { type: 'tool_result', tool_use_id: c.id, content, ...(out.isError ? { is_error: true } : {}) }
+                  : { type: 'tool_result', tool_use_id: c.id, is_error: true, content },
               );
             }
             messages.push({ role: 'user', content: results });
