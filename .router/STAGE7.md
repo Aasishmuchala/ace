@@ -254,7 +254,7 @@ Routes: thin, wrapped in `handle`, `requireUser` first, bodies checked with the 
 `index.ts`: when `ACE_ASSISTANT=live` and `ANTHROPIC_API_KEY` is empty, `getAssistant()` returns an assistant that stores his message and the fixed reply of 4.13 with no model call (behind the daily cap like the others). The health route is T42's; do not edit it.
 Never log, store or return a request body, an event, or a token. The server makes no outbound call in this task.
 Tests (mocked phone, no network): a full two-step turn; every refusal of rule 3 with an injected clock; rule 4's cap; rule 6; each failure sentence of rule 9; `null` arguments; an unknown tool name; a refusal; a broken event; a turn signed for another user; desk masks unchanged in a tool result; no phone number in any request body.
-done-when: SERVER-OK with at least 45 new tests. `grep -rnE 'api\.openai\.com|auth\.openai\.com|fetch\(' server/lib/assistant/openai.ts server/lib/assistant/relay.ts server/app/api/assistant/turn | wc -l` → 0. `grep -rnE 'refresh_token|id_token|access_token' server/lib/assistant server/app/api/assistant | wc -l` → 0. With the local server on port 4153 and the stand-in on 4190: `curl -s -X POST localhost:4153/api/assistant/turn -H 'authorization: Bearer dev' -H 'content-type: application/json' -d '{"text":"Call the bank"}'` → JSON with `"done":false` and a `request_body` that, posted unchanged to `http://127.0.0.1:4190/v1/responses` with a stand-in access token (`node scripts/openai-standin-check.mjs --token http://127.0.0.1:4190`), is answered 200 (the stand-in's `/__log` then shows `bad_requests: 0`).
+done-when: SERVER-OK with at least 45 new tests. `grep -rnE 'api\.openai\.com|auth\.openai\.com|fetch\(' server/lib/assistant/openai.ts server/lib/assistant/relay.ts server/app/api/assistant/turn | wc -l` → 0. `grep -rnE 'refresh_token|id_token|access_token' server/lib/assistant server/app/api/assistant | wc -l` → 0. With the local server on port 4153 and the stand-in on 4391: `curl -s -X POST localhost:4153/api/assistant/turn -H 'authorization: Bearer dev' -H 'content-type: application/json' -d '{"text":"Call the bank"}'` → JSON with `"done":false` and a `request_body` that, posted unchanged to `http://127.0.0.1:4391/v1/responses` with a stand-in access token (`node scripts/openai-standin-check.mjs --token http://127.0.0.1:4391`), is answered 200 (the stand-in's `/__log` then shows `bad_requests: 0`).
 
 ## T44 — ACEKit: the ChatGPT sign-in rules, the stream reader and the relay loop
 route: sonnet
@@ -521,4 +521,31 @@ Fallbacks if the plan route does not work from the iPhone, in order: (A) T57, si
 
 ## Plan revisions
 
-None yet. A builder's `PLAN PATCH:` line that the orchestrator accepts is recorded here with its date and the task blocks it changes.
+A builder's `PLAN PATCH:` line that the orchestrator accepts is recorded here with its date and the task blocks it changes. Where a line here and a task block disagree, the line here wins.
+
+### 2026-12-08, after T39 (the spike; `docs/CHATGPT.md` is the pinned source for every OpenAI shape)
+
+Verdict of the spike: GO-WITH-CHANGES. The orchestrator checked it: the stand-in passes 24 own checks and 59 independent ones, the real discovery document matches, and the loopback probe passes in the simulator against the stand-in. Accepted changes:
+
+1. **Stand-in port is 4391, not 4190** (T43, T44, T48, T49, T52 and every check). 4190 is on the Fetch blocked-port list: WebKit and Node's `fetch` refuse it. `scripts/openai-standin.mjs` now defaults to 4391. No hop through the app's listener is needed or allowed in T48: the sheet opens the stand-in's authorize address directly.
+2. **Omit list** (section 3, T43 `FORBIDDEN_FIELDS`): add `service_tier`.
+3. **Between steps** (4.14, T43): send back every item of the last answer's `output` unchanged and in order (reasoning items with `encrypted_content`, ids kept), then one `function_call_output` per call. Take items from `response.completed`. No `include` field.
+4. **Tools** (T43, T49): function tools sit inside one `{type:"namespace", name:"ace", description, tools:[…]}`; strict mode needs every property in `required`, optional ones typed `[…, "null"]`. A call item may carry `namespace`; match tools by `name`.
+5. **ID token** (T44): `aud` may be a string or an array; accept the issued client id in either.
+6. **Errors** (T43, T44): a failure body may have no `error` object (`{"detail":"…"}`); 401 maps to `auth`, everything unknown to `failed`. `subscription_sharing_usage_unavailable` can arrive inside `response.failed` after the stream starts. Extra codes in `docs/CHATGPT.md` "Errors" all fall under 4.14 rule 9.
+7. **Model list** (T44, T48): the answer is `{"models":[{slug, display_name, visibility}]}`; the picker shows `display_name` and sends `slug`.
+8. **Refresh and revoke** (T44): refresh sends `grant_type=refresh_token`, the issued `client_id`, `refresh_token`, `resource`, and no `scope`; refresh tokens rotate, so store the new one before using the new access token. Revoke sends `token`, `token_type_hint=refresh_token`, `client_id`; an empty 200 is success.
+9. **Plan not enabled** (T44 builds the link, T48 the button): when OpenAI answers that plan use is off, the app offers "Use your ChatGPT plan" again, which repeats the sign-in with the issued client id, the full scope set and `prompt=consent`.
+10. **Sign-in sheet** (T48): `ASWebAuthenticationSession` with `prefersEphemeralWebBrowserSession = false` and a callback scheme that never arrives; the app's listener (bound to 127.0.0.1 only) takes the code, the app calls `cancel()` on the sheet and treats the `canceledLogin` that follows as normal.
+11. **Reply format** (T43): send `text.format` (json_schema), keep the server's own check of the reply, and fall back to the schema stated in `instructions` if OpenAI refuses the field.
+12. **Who may use it** (Open question 1, unchanged default): OpenAI's Quickstart says plan usage is "available to all open-source partners and selected private clients". Only his real sign-in in T55 proves ACE is let in; T57, the interest form and T56 stay the fallbacks in that order.
+
+### 2026-12-08, after T40 (contract and seams)
+
+13. `HealthResponse.access` is optional in the contract until T42's route sends it; T42 makes the route send it and may then make it required.
+14. Seam signatures the later tasks build on: `makeDevicePerformer()` is `@MainActor` and returns `ActionRunner.Perform`; `ShortcutsStore` is a `@MainActor enum` with `static func names() -> [String]`; `makeAssistantTransport(api:)` is `@MainActor` and called once when `AppModel` is made, so a switching transport reads the setting on each `send`; `ChatGPTSettingsSection` and `ShortcutsSettingsSection` draw their own `SettingsSectionDivider()`; device button ids are `device:{kind}:0` and their notes live in `AppModel.deviceNotes`; `-ACEOpenURL` is routed after the first successful load.
+15. The Shortcut "ok" sentence is `Shortcut finished: {result}` (result cut to 120 characters), `Shortcut finished.` with no result.
+
+### 2026-12-08, machine limit
+
+16. At most two simulator tasks run at a time (three drove the Mac to a standstill in wave 1). In every wave, tasks that need no simulator start at once; of those that need one, two run and the next starts when one frees.
