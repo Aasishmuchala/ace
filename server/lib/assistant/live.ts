@@ -34,6 +34,7 @@ import { getState } from '../domain/state';
 import { deskReader, type DeskReader } from '../desk';
 import { logToolFailure, toMessage } from '../http';
 import { inbox as mailInbox, maskText, MailError, read as mailRead, resolve as mailResolve } from '../mail';
+import { sharedBlock, sharedInput, sharedStored } from '../mail/shared';
 import { DEVICE_TOOL_KINDS, deviceCard, istDay, mailReplyCard, matchShortcut, PERSON_KINDS, shortcutShown, type DeviceInput, type MailCardInput } from '../rules';
 import { getStore } from '../store';
 import type { Store, StoredMessage } from '../store/types';
@@ -661,10 +662,15 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
       const domain = domainOf();
       const model = opts.model ?? process.env.ACE_MODEL ?? DEFAULT_MODEL;
       const usage: TurnUsage = { input: 0, output: 0, cache_read: 0, cache_write: 0, model, ms: 0, calls: 0, stop: null, tools: [] };
-      const mailTurn = newMailTurn();
+      // Shared text (4.24): the turn is outside from its start (4.22), the model reads the masked block after his
+      // words, and only the note is stored with them; the shared text itself goes nowhere else.
+      const shared = turn.shared === undefined ? null : sharedBlock(turn.shared);
+      const mailTurn = newMailTurn(shared !== null);
+      const stored = shared === null ? text : sharedStored(text, shared.note);
+      const modelText = shared === null ? text : sharedInput(text, shared.block);
 
       // History is read strictly before `now`, so it never contains the message being answered.
-      const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: now.toISOString() });
+      const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text: stored }], created_at: now.toISOString() });
 
       // One clock for the whole turn: when it runs out the pending model call is dropped and nothing further runs.
       const clock = new AbortController();
@@ -675,7 +681,7 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
         const shortcuts = turn.shortcuts ?? [];
         const mailToken = turn.mailToken ?? null;
         const { history, stateText } = await prepareTurn(store, domain, userId, now, shortcuts, mailToken !== null);
-        const messages = turnMessages(history, stateText, text);
+        const messages = turnMessages(history, stateText, modelText);
         const client = makeClient();
         // The desk is reached only through the reader, only inside a tool call; the state block holds no desk data.
         // Gmail likewise, only inside a mail tool, with the token of this request.

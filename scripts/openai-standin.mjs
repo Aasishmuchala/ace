@@ -16,6 +16,9 @@
 //   - his text starts with "reply to the first mail" (any case): mail_inbox {"query":""}, then mail_reply with the
 //     first thread id of that result and the text "Thanks. Will confirm today.", then ["Ready. Review it, then send."]
 //     (["Nothing is waiting."] when the inbox result holds no thread).
+// Shared text (T67, 4.24), before the rules above but after the mail scripts: his text holding `<shared ` gives an
+//   add_item call with kind "do" titled "Read: {title}" (the block's title attribute, cut to 140); after its result
+//   the usual ["Filed."].
 // Control: POST /__mode {"mode"}, POST /__reset, GET /__log (counts only; nothing it logs holds a token).
 // /__log also counts request bodies that hold an email address (addresses_seen) or a Google token (google_tokens_seen).
 
@@ -448,6 +451,13 @@ function mailScript(b, call) {
   return call('mail_reply', { thread_id: first, text: MAIL_REPLY_TEXT });
 }
 
+/** The title of the `<shared …>` block in his text (T67), or null when his text holds none. */
+function sharedTitle(text) {
+  if (!text.includes('<shared ')) return null;
+  const m = /<shared from="[^"\n]*" title="(.*)">$/m.exec(text);
+  return m ? m[1] : '';
+}
+
 /** The scripted answer: {kind:'call', name, args} or {kind:'text', text}. */
 function script(b) {
   const tools = declared(b);
@@ -462,6 +472,8 @@ function script(b) {
   const last = b.input[b.input.length - 1];
   if (last?.type === 'function_call_output' || last?.type === 'custom_tool_call_output') return { kind: 'text', text: reply(['Filed.']) };
   const text = hisText(b);
+  const shared = sharedTitle(text);
+  if (shared !== null) return call('add_item', { kind: 'do', title: `Read: ${shared}`.slice(0, 140) });
   if (text.endsWith('?')) return { kind: 'text', text: reply(['Stand-in. No answer.']) };
   const m = /^remind me to (.+)$/is.exec(text);
   if (m && tools.has('device_action')) {
