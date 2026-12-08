@@ -550,6 +550,11 @@ Verdict of the spike: GO-WITH-CHANGES. The orchestrator checked it: the stand-in
 
 16. At most two simulator tasks run at a time (three drove the Mac to a standstill in wave 1). In every wave, tasks that need no simulator start at once; of those that need one, two run and the next starts when one frees.
 
+### 2026-12-08, after T48 (ChatGPT sign-in on the phone)
+
+17. The loopback listener is a plain BSD socket bound to 127.0.0.1, not Network.framework (T48's plan patch 1): `NWListener` could not be bound to the loopback address alone in the simulator, and the rule that it listens on no other address matters more than the API used. The orchestrator's hidden check asks the Mac's LAN address for the callback port and must get no answer.
+18. The "revoked" UI test calls the stand-in's `POST /__reset` before it starts (T48's plan patch 2), so a token minted by an earlier test cannot make it pass or fail.
+
 ## Build log (orchestrator)
 
 Wave 1, 2026-12-08. Every line below is what the orchestrator ran itself, not the builder's report.
@@ -603,3 +608,9 @@ Wave 3, 2026-12-08.
   17. The phone refuses a Shortcut that is not in his list ("That did not open."), a second lock on top of the server's.
   18. `-ACEDeviceDeny` works only together with `-ACEDeviceFake`. A test that taps the fixture's Shortcut must first add "Focus: Deep Work" in Settings or hand the list in with `-ace.shortcuts`.
   19. Only the phone can show: the real Mail and Messages composers, the `mailto` fallback, a real call, a real Shortcut run and its return, the reminder's alarm.
+- [x] T48 (opus) `1e5d28b`, merged `1302037` — Continue with ChatGPT in Settings: the browser sheet, PKCE, the loopback callback, the token in the Keychain (this device only), the relay transport, the provider switch and the one-time notice. On the branch merged with main, on `ACE-T40`, server on 4159 and the OpenAI stand-in on 4391: UI-ALL 77 run, 70 passed, 7 skipped (4 push, 3 screenshot helpers), 0 failures. Release build for the simulator succeeds; `ACEOpenAIBase`, `ACEChatGPTReset`, `ACEDeviceFake` and `ACEDeviceDeny` are in the Debug app and not in the Release app; no `backend-api` in the Release app. Hidden UI checks pass (state checked before any exchange, the server-side provider never reaches the stand-in, nothing answers on the LAN address). Three planted bugs caught: the state check removed, the provider ignored, the listener on every address.
+- Notes from T48 for T52, T53 and T55:
+  20. Apple's AppSSO debug log shows the authorize address with `state`, `nonce` and the challenge. It holds no code, no verifier and no token. T53 confirms this on a fresh log.
+  21. A request with a wrong `state` ends the listener, so a stray local request can make one sign-in attempt fail (he taps again). Hardening for T53 to weigh: ignore it and keep waiting until the right one or the timeout.
+  22. Only the phone can show: OpenAI's real sign-in page admitting ACE, the real browser sheet handing the callback to the loopback port, the Keychain item surviving a restart, and the plan line with his real plan.
+  23. After T59 and before T65 the package test "every fixture decodes" needs the skip described in STAGE8's build log (note 2 there).
