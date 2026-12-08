@@ -70,9 +70,88 @@ struct ActionRunnerTests {
         let chase = try Fixtures.designState().brief.rows[2].buttons[0]
         guard case .notOpened = try await runner.run(chase) else { Issue.record("expected notOpened"); return }
     }
+
+    // MARK: Device actions
+
+    static let reminder = DeviceAction.reminder(title: "Call the bank", notes: nil, date: "2026-12-09", time: "16:00")
+    static let chaseThen = OpCall(op: "log_chase", args: ["item_id": "item-client-invoice"])
+
+    @Test("a device button is a device step, carrying its then op")
+    func deviceStep() {
+        let step = ActionRunner.step(for: button(.device(Self.reminder, then: Self.chaseThen)))
+        #expect(step == .device(Self.reminder, then: Self.chaseThen))
+    }
+
+    @Test("the default performer does nothing and says Not available yet.")
+    func defaultPerformer() async throws {
+        let api = try FixtureAPI.load(name: "design", from: Fixtures.directory)
+        let runner = ActionRunner(api: api) { _ in true }
+        guard case .device(let outcome, let response) = try await runner.run(button(.device(Self.reminder, then: nil)))
+        else { Issue.record("expected device"); return }
+        #expect(outcome == DeviceOutcome(done: false, note: "Not available yet."))
+        #expect(response == nil)
+    }
+
+    @Test("the performer gets the action; then runs when it is done")
+    func performThen() async throws {
+        let seen = ActionRecorder()
+        let api = try FixtureAPI.load(name: "design", from: Fixtures.directory)
+        let runner = ActionRunner(api: api, openURL: { _ in false }) { action in
+            await seen.add(action)
+            return DeviceOutcome(done: true, note: "Added to Reminders.")
+        }
+        let call = DeviceAction.call(phone: "919812345678")
+        guard case .device(let outcome, let response) = try await runner.run(button(.device(call, then: Self.chaseThen)))
+        else { Issue.record("expected device"); return }
+        #expect(outcome.done)
+        #expect(outcome.note == "Added to Reminders.")
+        #expect(response != nil)
+        #expect(await seen.actions == [call])
+    }
+
+    @Test("then does not run when the device action was not done")
+    func notDoneSkipsThen() async throws {
+        // A failing then op would throw if it ran.
+        let api = try FixtureAPI.load(name: "design", from: Fixtures.directory, failing: ["log_chase"])
+        let runner = ActionRunner(api: api, openURL: { _ in true }) { _ in
+            DeviceOutcome(done: false, note: "This device cannot place calls.")
+        }
+        let outcome = try await runner.run(button(.device(.call(phone: "919812345678"), then: Self.chaseThen)))
+        guard case .device(let result, nil) = outcome else { Issue.record("expected device without then"); return }
+        #expect(result.note == "This device cannot place calls.")
+    }
+
+    @Test("a done device action with no then makes no call")
+    func doneWithoutThen() async throws {
+        let api = try FixtureAPI.load(name: "design", from: Fixtures.directory, failing: Set(["log_chase", "send"]))
+        let runner = ActionRunner(api: api, openURL: { _ in true }) { _ in DeviceOutcome(done: true) }
+        guard case .device(let outcome, nil) = try await runner.run(button(.device(.map(query: "Whitefield"), then: nil)))
+        else { Issue.record("expected device"); return }
+        #expect(outcome == DeviceOutcome(done: true, note: nil))
+    }
+
+    @Test("the device performer never opens a URL itself; the wa.me rule for open_url is unchanged")
+    func waRuleUnchanged() async throws {
+        let opened = URLRecorder()
+        let api = try FixtureAPI.load(name: "design", from: Fixtures.directory)
+        let runner = ActionRunner(api: api, openURL: { url in await opened.add(url); return true }) { _ in
+            DeviceOutcome(done: true)
+        }
+        _ = try await runner.run(button(.device(.map(query: "Whitefield"), then: nil)))
+        #expect(await opened.urls.isEmpty)
+        if case .refused = ActionRunner.step(for: button(.openURL(url: "maps://?q=x", then: nil))) {} else {
+            Issue.record("a maps link must still be refused as open_url")
+        }
+    }
 }
+
 
 actor URLRecorder {
     var urls: [URL] = []
     func add(_ url: URL) { urls.append(url) }
+}
+
+actor ActionRecorder {
+    var actions: [DeviceAction] = []
+    func add(_ action: DeviceAction) { actions.append(action) }
 }

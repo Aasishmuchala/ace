@@ -14,6 +14,7 @@ import Foundation
 /// - `-ACESpecimen`: show the type and token proof sheet instead of the app (`scripts/shots.sh specimen`).
 /// - `-ACEPushTest`: with the dev session (a server on this Mac), register for push as a real session would, when
 ///   the build has `ACE_PUSH = YES` (`PushLocalTests`). Otherwise the dev session never asks or registers.
+/// - `-ACEOpenURL <url>`: routes that `ace://` link once, after the first load, as if it had been opened.
 struct LaunchOptions: Sendable {
     var fixture: String?
     var screen: ScreenName?
@@ -23,6 +24,7 @@ struct LaunchOptions: Sendable {
     var now: String?
     var specimen = false
     var pushTest = false
+    var openURL: URL?
 
     #if DEBUG
     static let current = LaunchOptions(arguments: ProcessInfo.processInfo.arguments)
@@ -48,6 +50,7 @@ struct LaunchOptions: Sendable {
         now = value("-ACENow")
         specimen = arguments.contains("-ACESpecimen")
         pushTest = arguments.contains("-ACEPushTest")
+        openURL = value("-ACEOpenURL").flatMap(URL.init(string:))
     }
 
     var isFixture: Bool { fixture != nil }

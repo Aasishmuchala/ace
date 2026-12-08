@@ -9,7 +9,11 @@ import { Message, State } from './shapes';
 export const HealthResponse = z.object({
   ok: z.literal(true),
   store: z.enum(['memory', 'supabase']),
-  assistant: z.enum(['stub', 'live']),
+  /** `none`: `ACE_ASSISTANT=live` with no `ANTHROPIC_API_KEY` (4.13). */
+  assistant: z.enum(['stub', 'live', 'none']),
+  /** How the server reaches the data (4.13): `service` with the secret key, `session` as him without it.
+   *  Optional until the health route sends it (T42). */
+  access: z.enum(['memory', 'service', 'session']).optional(),
   version: z.string(),
   db_ms: z.number().optional(), // only with ?deep=1
 });
@@ -39,13 +43,60 @@ export const ActionResponse = z.object({ ok: z.literal(true), result: ActionResu
 export type ActionResponse = z.infer<typeof ActionResponse>;
 
 /* POST /api/assistant */
-export const AssistantRequest = z.object({ text: z.string().min(1).max(4000) });
+/** The names of his Shortcuts ACE may run (4.14, 4.15): at most 12, each 1 to 40 characters. */
+export const ShortcutNames = z.array(z.string().min(1).max(40)).max(12);
+export const AssistantRequest = z.object({
+  text: z.string().min(1).max(4000),
+  shortcuts: ShortcutNames.optional(),
+});
 export const AssistantResponse = z.object({
   user_message: Message,
   assistant_message: Message,
   state: State,
 });
 export type AssistantResponse = z.infer<typeof AssistantResponse>;
+
+/* Relay: the ChatGPT plan path (4.14). The phone forwards `request_body` to OpenAI byte for byte. */
+export const RelayModel = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/);
+export const RelayStartRequest = z.object({
+  text: z.string().min(1).max(4000),
+  shortcuts: ShortcutNames.optional(),
+  model: RelayModel.optional(),
+});
+export type RelayStartRequest = z.infer<typeof RelayStartRequest>;
+
+/** What the phone saw: the data text of the stream's last event, or no last event. */
+export const RelayResult = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('event'), event: z.string().max(400000) }),
+  z.object({
+    status: z.literal('transport'),
+    http_status: z.number().int().nullable(),
+    code: z.string().nullable(), // "stream_cut" when the stream stopped with no last event
+  }),
+]);
+export type RelayResult = z.infer<typeof RelayResult>;
+
+export const RelayContinueRequest = z.object({
+  turn: z.string().min(1).max(20000),
+  request_body: z.string().min(1).max(400000),
+  result: RelayResult,
+});
+export type RelayContinueRequest = z.infer<typeof RelayContinueRequest>;
+
+export const RelayError = z.enum(['usage_limit', 'not_eligible', 'auth', 'failed']);
+export type RelayError = z.infer<typeof RelayError>;
+
+export const RelayStep = z.discriminatedUnion('done', [
+  z.object({ done: z.literal(false), turn: z.string().min(1), request_body: z.string().min(1) }),
+  z.object({
+    done: z.literal(true),
+    user_message: Message,
+    assistant_message: Message,
+    state: State,
+    relay_error: RelayError.nullable(),
+  }),
+]);
+export type RelayStep = z.infer<typeof RelayStep>;
 
 /* GET /api/messages?before=<ISO>&limit=30 */
 export const MessagesQuery = z.object({

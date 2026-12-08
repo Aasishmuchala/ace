@@ -30,6 +30,7 @@ struct ThreadScreen: View {
         ScreenScaffold(.thread, headerLabel: model.state?.header.timeLabel ?? "") {
             VStack(spacing: 0) {
                 conversation
+                ThreadAssistantNote()
                 ThreadComposer(voice: voice) { text in
                     Task { await model.send(text) }
                 }

@@ -73,8 +73,24 @@ public enum ACEAction: Sendable, Hashable, Codable {
     case reply(text: String)
     case openURL(url: String, then: OpCall?)
     case navigate(ScreenName)
+    /// Done on the phone only on his tap (contract 4.15); `then` runs after it is done or opened.
+    case device(DeviceAction, then: OpCall?)
 
-    enum CodingKeys: String, CodingKey { case type, op, args, text, url, then, screen }
+    enum CodingKeys: String, CodingKey { case type, op, args, text, url, then, screen, device }
+
+    /// True when a spoken button label may trigger it in voice mode (contract 4.16): ops, replies, navigation, and
+    /// the two device writes he names aloud (Add reminder, Add to calendar). Everything else needs a tap.
+    public var allowsVoice: Bool {
+        switch self {
+        case .op, .reply, .navigate: true
+        case .openURL: false
+        case .device(let action, _):
+            switch action {
+            case .reminder, .calendarBlock: true
+            case .mail, .message, .call, .map, .shortcut: false
+            }
+        }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -91,6 +107,9 @@ public enum ACEAction: Sendable, Hashable, Codable {
                             then: try c.decodeIfPresent(OpCall.self, forKey: .then))
         case "navigate":
             self = .navigate(try c.decode(ScreenName.self, forKey: .screen))
+        case "device":
+            self = .device(try c.decode(DeviceAction.self, forKey: .device),
+                           then: try c.decodeIfPresent(OpCall.self, forKey: .then))
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: c,
                                                    debugDescription: "Unknown action type \(type)")
@@ -114,6 +133,10 @@ public enum ACEAction: Sendable, Hashable, Codable {
         case .navigate(let screen):
             try c.encode("navigate", forKey: .type)
             try c.encode(screen, forKey: .screen)
+        case .device(let action, let then):
+            try c.encode("device", forKey: .type)
+            try c.encode(action, forKey: .device)
+            try c.encode(then, forKey: .then)
         }
     }
 }

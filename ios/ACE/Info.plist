@@ -22,6 +22,17 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.aasish.ace</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ace</string>
+			</array>
+		</dict>
+	</array>
 	<key>ACEBaseURL</key>
 	<string>$(ACE_BASE_URL)</string>
 	<key>ACEPush</key>
@@ -36,6 +47,8 @@
 	<string>ACE turns what you say into text on this iPhone.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>ACE reads today's meeting times to show how much free time you have. Titles stay on this iPhone.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>ACE adds a reminder only when you tap Add reminder.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>ACE uses the camera only to scan the Sthyra Desk code.</string>
 	<key>UIAppFonts</key>

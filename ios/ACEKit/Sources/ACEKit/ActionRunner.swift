@@ -1,8 +1,9 @@
 import Foundation
 
 /// Turns a server `Button` into what it means: an API call, a reply in the thread, a navigation,
-/// or a request to open a URL. Only `https://wa.me/...` URLs are ever opened (Decision 8: chase never sends;
-/// the app opens WhatsApp with the text written and he presses send).
+/// a request to open a URL, or a device action. Only `https://wa.me/...` URLs are ever opened (Decision 8: chase never
+/// sends; the app opens WhatsApp with the text written and he presses send). A device action goes to `perform`,
+/// which the app supplies (Decision 24); its `then` op runs only when `perform` reports it done.
 public struct ActionRunner: Sendable {
     /// What a button asks for, decided without side effects.
     public enum Step: Sendable, Hashable {
@@ -10,6 +11,7 @@ public struct ActionRunner: Sendable {
         case reply(String)
         case navigate(ScreenName)
         case openURL(URL, then: OpCall?)
+        case device(DeviceAction, then: OpCall?)
         case refused(String)
     }
 
@@ -25,18 +27,29 @@ public struct ActionRunner: Sendable {
         case opened(URL, ActionResponse?)
         /// The URL was allowed but the system did not open it (WhatsApp missing); `then` did not run.
         case notOpened(URL)
+        /// The device action was performed (or not, see `done`); `then` ran only when it was done.
+        case device(DeviceOutcome, ActionResponse?)
         /// The button was refused (a URL whose host is not wa.me, or a malformed URL).
         case refused(String)
     }
+
+    /// Performs a device action on the phone (Reminders, Calendar, Mail, Messages, Phone, Maps, Shortcuts).
+    public typealias Perform = @Sendable (DeviceAction) async -> DeviceOutcome
+
+    /// The performer of a build that has none: nothing happens, the note says so.
+    public static let unavailablePerform: Perform = { _ in .unavailable }
 
     public static let allowedURLHost = "wa.me"
 
     public let api: any ACEAPI
     public let openURL: @Sendable (URL) async -> Bool
+    public let perform: Perform
 
-    public init(api: any ACEAPI, openURL: @escaping @Sendable (URL) async -> Bool) {
+    public init(api: any ACEAPI, openURL: @escaping @Sendable (URL) async -> Bool,
+                perform: @escaping Perform = ActionRunner.unavailablePerform) {
         self.api = api
         self.openURL = openURL
+        self.perform = perform
     }
 
     /// True only for `https://wa.me/...`: scheme https, host exactly `wa.me`, no user or port.
@@ -59,6 +72,8 @@ public struct ActionRunner: Sendable {
             guard let url = URL(string: string) else { return .refused("That link is not valid.") }
             guard isAllowed(url) else { return .refused("ACE only opens WhatsApp links.") }
             return .openURL(url, then: then)
+        case .device(let action, let then):
+            return .device(action, then: then)
         }
     }
 
@@ -67,7 +82,7 @@ public struct ActionRunner: Sendable {
         case .op(let call):
             return .op(try await api.action(call))
         case .reply(let text):
-            return .reply(try await api.send(text: text))
+            return .reply(try await api.send(text: text, shortcuts: []))
         case .navigate(let screen):
             return .navigate(screen)
         case .refused(let reason):
@@ -76,6 +91,10 @@ public struct ActionRunner: Sendable {
             guard await openURL(url) else { return .notOpened(url) }
             guard let then else { return .opened(url, nil) }
             return .opened(url, try await api.action(then))
+        case .device(let action, let then):
+            let outcome = await perform(action)
+            guard outcome.done, let then else { return .device(outcome, nil) }
+            return .device(outcome, try await api.action(then))
         }
     }
 }

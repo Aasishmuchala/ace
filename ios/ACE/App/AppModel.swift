@@ -31,6 +31,11 @@ final class AppModel {
     private(set) var failedMessageIDs: Set<String> = []
     /// Buttons whose call is in flight (draw them disabled).
     private(set) var busyButtonIDs: Set<String> = []
+    /// The sentence drawn under a device card, by button id (contract 4.16: "Added to Reminders.", ...).
+    private(set) var deviceNotes: [String: String] = [:]
+    /// The relay error of the last reply (`usage_limit`, `not_eligible`, `auth`, `failed`), nil when it went through
+    /// or came from the server's own assistant.
+    private(set) var lastRelayError: String?
 
     /// True while a sent message waits for its reply (the pulsing "ACE" label).
     var isAwaitingReply: Bool { !pendingMessageIDs.isEmpty }
@@ -41,6 +46,8 @@ final class AppModel {
     var screen: ScreenName
     /// The settings sheet, opened by the header wordmark.
     var isSettingsPresented = false
+    /// Voice mode, full screen over the shell (`ace://voice`).
+    var isVoicePresented = false
 
     /// The tab the nav marks active: Thread shows Brief active, as in the design.
     var activeTab: ScreenName { screen == .thread ? .brief : screen }
@@ -54,6 +61,11 @@ final class AppModel {
     /// True when running on bundled fixtures (`-ACEFixture`).
     let isFixture: Bool
     private let runner: ActionRunner
+    private let transport: any AssistantTransport
+    /// The last Shortcut button he pressed: a Shortcut coming back (`ace://x/shortcut/...`) notes under it.
+    private var lastShortcutButtonID: String?
+    /// A link to route once after the first load (`-ACEOpenURL`).
+    private var pendingLink: DeepLink?
 
     private var loadTask: Task<Void, Never>?
     private var reloadRequested = false
@@ -62,14 +74,18 @@ final class AppModel {
 
     init(api: any ACEAPI, session: any SessionStore, calendarSource: any CalendarSource,
          voiceEngine: any VoiceEngine, screen: ScreenName = .brief, isFixture: Bool = false,
-         openURL: @escaping @Sendable (URL) async -> Bool = AppModel.systemOpenURL) {
+         openURL: @escaping @Sendable (URL) async -> Bool = AppModel.systemOpenURL,
+         perform: ActionRunner.Perform? = nil, transport: (any AssistantTransport)? = nil,
+         launchLink: DeepLink? = nil) {
         self.api = api
         self.session = session
         self.calendarSource = calendarSource
         self.voiceEngine = voiceEngine
         self.screen = screen
         self.isFixture = isFixture
-        self.runner = ActionRunner(api: api, openURL: openURL)
+        self.runner = ActionRunner(api: api, openURL: openURL, perform: perform ?? makeDevicePerformer())
+        self.transport = transport ?? makeAssistantTransport(api: api)
+        self.pendingLink = launchLink
     }
 
     /// Builds the model the app runs with, from the launch arguments and the factories.
@@ -90,7 +106,7 @@ final class AppModel {
         }
         let model = AppModel(api: api, session: session, calendarSource: makeCalendarSource(),
                              voiceEngine: makeVoiceEngine(), screen: options.screen ?? .brief,
-                             isFixture: options.isFixture)
+                             isFixture: options.isFixture, launchLink: options.openURL.flatMap(DeepLink.parse))
         PushRegistrar.shared.attach(model, enabled: pushAllowed(options: options))
         return model
     }
@@ -147,6 +163,10 @@ final class AppModel {
             await handle(error)
         }
         await loadMessages()
+        if hasLoaded, let link = pendingLink {
+            pendingLink = nil
+            route(link)
+        }
     }
 
     /// Replaces the thread with the newest page, keeping local messages that are sending or failed.
@@ -186,7 +206,8 @@ final class AppModel {
     // MARK: Buttons
 
     /// Runs a server button: an op (ticks and decisions show at once and revert on failure), a reply (sent as his
-    /// next message, Thread opens), a navigation, or a WhatsApp link (then its follow-up op).
+    /// next message, Thread opens), a navigation, a WhatsApp link (then its follow-up op), or a device action (its
+    /// outcome sentence goes to `deviceNotes`, then its follow-up op when it was done).
     /// Returns true when it went through.
     @discardableResult
     func run(_ button: ACEButton) async -> Bool {
@@ -201,6 +222,8 @@ final class AppModel {
         case .refused(let reason):
             lastError = ACEAPIError(status: 0, code: "refused", message: reason)
             return false
+        case .device(let action, _):
+            if case .shortcut = action { lastShortcutButtonID = button.id }
         case .op, .openURL:
             break
         }
@@ -221,6 +244,10 @@ final class AppModel {
             case .refused(let reason):
                 lastError = ACEAPIError(status: 0, code: "refused", message: reason)
                 return false
+            case .device(let outcome, let response):
+                deviceNotes[button.id] = outcome.note
+                if let response { apply(response.state, request: ticket) }
+                return outcome.done
             case .reply, .navigate:
                 break
             }
@@ -297,7 +324,9 @@ final class AppModel {
         defer { pendingMessageIDs.remove(local.id) }
         let ticket = nextRequest()
         do {
-            let reply = try await api.send(text: local.text ?? "")
+            let sent = try await transport.send(text: local.text ?? "", shortcuts: ShortcutsStore.names())
+            lastRelayError = sent.relayError
+            let reply = sent.response
             if let i = messages.firstIndex(where: { $0.id == local.id }) {
                 messages[i] = reply.userMessage
                 messages.insert(reply.assistantMessage, at: i + 1)
@@ -327,6 +356,21 @@ final class AppModel {
     /// The header wordmark opens settings.
     func openSettings() {
         isSettingsPresented = true
+    }
+
+    /// Follows a link into the app (contract 4.16): voice mode over Thread, a screen, or a Shortcut coming back
+    /// (its sentence goes under the last Shortcut button he pressed).
+    func route(_ link: DeepLink) {
+        switch link {
+        case .voice:
+            navigate(to: .thread)
+            isVoicePresented = true
+        case .open(let target):
+            navigate(to: target)
+        case .shortcut(let status, let text):
+            guard let id = lastShortcutButtonID else { return }
+            deviceNotes[id] = status.sentence(text: text)
+        }
     }
 
     // MARK: Session

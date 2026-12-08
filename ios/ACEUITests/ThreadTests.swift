@@ -187,4 +187,34 @@ final class ThreadTests: XCTestCase {
         app.buttons["thread.send"].tap()
         XCTAssertTrue(text(app, "Filed.").waitForExistence(timeout: 5))
     }
+
+    /// `-ACEFixture device`: the eight device cards of contract 4.15 are drawn; a tap on Add reminder runs the
+    /// default performer, whose sentence shows under the card.
+    func testDeviceCardsDraw() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ACEFixture", "device", "-ACEScreen", "thread"]
+        app.launch()
+        XCTAssertTrue(element(app, "screen.thread").waitForExistence(timeout: 10))
+
+        let cards = [("reminder", "Add reminder"), ("calendar_block", "Add to calendar"), ("mail", "Open Mail"),
+                     ("message", "Open Messages"), ("whatsapp", "WhatsApp"), ("call", "Call Ravi"),
+                     ("map", "Open Maps"), ("shortcut", "Run shortcut")]
+        XCTAssertTrue(app.buttons["button.device:shortcut:0"].waitForExistence(timeout: 10))
+        for (kind, label) in cards {
+            let button = app.buttons["button.device:\(kind):0"]
+            XCTAssertTrue(button.exists, "\(kind) card missing")
+            XCTAssertEqual(button.label, label)
+            XCTAssertTrue(element(app, "thread.message.dev-a\(cards.firstIndex { $0.0 == kind }! + 1)").exists)
+        }
+
+        let add = app.buttons["button.device:reminder:0"]
+        for _ in 0..<8 where !add.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        XCTAssertTrue(add.isHittable, "Add reminder not reachable")
+        add.tap()
+        let note = element(app, "thread.device.note.device:reminder:0")
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "no note under the reminder card")
+        XCTAssertEqual(note.label, "Not available yet.")
+        XCTAssertFalse(element(app, "thread.device.note.device:call:0").exists)
+    }
 }
+

@@ -62,7 +62,7 @@ struct FixtureAPITests {
     @Test("send appends the user message and Filed.")
     func send() async throws {
         let api = try makeAPI()
-        let reply = try await api.send(text: "Call the bank")
+        let reply = try await api.send(text: "Call the bank", shortcuts: [])
         #expect(reply.userMessage.text == "Call the bank")
         #expect(reply.userMessage.role == .user)
         #expect(reply.assistantMessage.blocks == [.text("Filed.")])
@@ -91,5 +91,30 @@ struct FixtureAPITests {
         #expect(made.token.count == 47)
         try await api.revokeConnectorToken(id: made.id)
         #expect(try await api.connectorTokens().first?.revokedAt != nil)
+    }
+
+    @Test("a fixture with its own messages file serves that thread")
+    func namedMessages() async throws {
+        let api = try FixtureAPI.load(name: "device", from: Fixtures.directory)
+        let page = try await api.messages(before: nil, limit: 30)
+        #expect(page.messages.count == 16)
+        #expect(page.messages.first?.id == "dev-u1")
+        #expect(page.messages.last?.id == "dev-a8")
+        #expect(try await api.state() == Fixtures.designState())
+    }
+
+    @Test("a fixture without its own messages file falls back to the design thread")
+    func fallbackMessages() async throws {
+        let api = try FixtureAPI.load(name: "empty", from: Fixtures.directory)
+        let page = try await api.messages(before: nil, limit: 30)
+        #expect(page.messages.map(\.id).first == "msg-thread-01")
+        #expect(page.messages.count == 6)
+    }
+
+    @Test("send accepts a list of shortcut names and still answers Filed.")
+    func sendWithShortcuts() async throws {
+        let api = try makeAPI()
+        let reply = try await api.send(text: "Run focus", shortcuts: ["Focus: Deep Work"])
+        #expect(reply.assistantMessage.blocks == [.text("Filed.")])
     }
 }
