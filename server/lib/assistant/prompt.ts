@@ -147,6 +147,15 @@ export interface StateInput {
 }
 
 /** The `<state>` block of the final user message. Open items only; no phone numbers. */
+/**
+ * One open item as its line of the state block: JSON, with every `<` and `>` written as `\u003c` and `\u003e` and the
+ * two Unicode line separators as their escapes. It is still valid JSON holding the same strings, but no title, short
+ * title or person's name can close the block, open another or start a line of its own. A title may come from a mail
+ * the assistant read or from text he shared (4.22): what it says must stay inside its own string.
+ */
+const stateJson = (o: unknown): string =>
+  JSON.stringify(o).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+
 export function stateBlock(s: StateInput): string {
   const today = istDay(s.now);
   const m = istMinutes(s.now);
@@ -159,7 +168,7 @@ export function stateBlock(s: StateInput): string {
     .filter((it) => it.status === 'open')
     .sort(order)
     .map((it) =>
-      JSON.stringify({
+      stateJson({
         id: it.id,
         kind: it.kind,
         title: it.title,
