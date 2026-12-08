@@ -24,6 +24,7 @@ import Observation
 ///              │      ├─no answer──▶ unsure(draft) ──tap Try again──▶ sending(the same draft)
 ///              │      ├─`mail_busy`, `mail_unreachable`, `mail_auth`──▶ sendFailed(draft) ──tap Try again──▶ sending(the same draft)
 ///              │      ├─`mail_gone` after an unknown outcome──▶ ended (sentence; Done; the button id goes into MailSentStore)
+///              │      ├─any other code after an unknown outcome──▶ ended (sentence and the caution; Done, Open Gmail)
 ///              │      └─any other code──▶ ended (sentence; Done)
 /// ```
 ///
@@ -44,6 +45,10 @@ import Observation
 ///   Try again of that same draft answers `mail_gone`, the mail went out: the sheet ends with the server's sentence
 ///   and the card is recorded in `MailSentStore`, so it cannot be sent again. `mail_gone` with no such mark records
 ///   nothing.
+/// - If that later Try again ends with any other code (the ticket ran out, sending was switched off, Gmail refused),
+///   nobody knows whether the first try went out. The sheet then ends with the server's sentence and
+///   `maybeSentSentence`, offers Open Gmail, and the card's next sheet in this app run opens with the same caution
+///   above its buttons, so he looks in Sent before a second mail can leave.
 /// - Every error of a mail route goes to `AppModel.mailRouteFailed` (which tells the Gmail session only for
 ///   `mail_auth`); the sheet itself offers no reconnect.
 @MainActor
@@ -80,6 +85,8 @@ final class MailReplyModel {
     static let sentSentence = "Sent."
     static let savedSentence = "Saved in Gmail drafts."
     static let unsureSentence = "Not sure it went. Check Sent in Gmail before trying again."
+    /// Shown when a send of unknown outcome was followed by a refusal, and on that card's next sheet.
+    static let maybeSentSentence = "An earlier try may have gone out. Check Sent in Gmail before sending again."
     /// The server takes a body of 1 to 5000 characters.
     static let bodyLimit = 5000
     /// The codes after which a draft or a send is worth repeating (4.26); every other code ends the sheet's work.
@@ -110,6 +117,8 @@ final class MailReplyModel {
     @ObservationIgnored private var didStartLoading = false
     /// A send of this model's draft ended with an unknown outcome (`unsure`, or `mail_unreachable`).
     @ObservationIgnored private var outcomeUnknown = false
+    /// An earlier model of this card ended while nobody knew whether its mail went out: `ready` shows the caution.
+    @ObservationIgnored private let cautioned: Bool
 
     private let api: any ACEAPI
     private let app: AppModel
@@ -118,6 +127,8 @@ final class MailReplyModel {
     private static var kept: [String: MailReplyModel] = [:]
     /// The locked text of a card whose model ended, by button id, for the next model of that card (memory only).
     private static var lastText: [String: String] = [:]
+    /// The cards whose model ended while a send of unknown outcome was open, by button id (memory only).
+    private static var maybeSent: Set<String> = []
 
     /// The model for a card: the kept one when a draft was already asked for from this card, else a new one.
     static func forCard(action: MailReplyAction, buttonID: String?, app: AppModel) -> MailReplyModel {
@@ -132,6 +143,7 @@ final class MailReplyModel {
         self.app = app
         let start = buttonID.flatMap { Self.lastText[$0] } ?? action.body
         storedBody = String(start.prefix(Self.bodyLimit))
+        cautioned = buttonID.map { Self.maybeSent.contains($0) } ?? false
     }
 
     // MARK: What the sheet reads
@@ -153,7 +165,8 @@ final class MailReplyModel {
     /// The sentence in `mail.reply.note`, if any.
     var note: String? {
         switch phase {
-        case .loading, .ready, .drafting, .sending: nil
+        case .loading, .drafting, .sending: nil
+        case .ready: cautioned ? Self.maybeSentSentence : nil
         case .unreadable(let sentence, _), .draftFailed(_, let sentence), .sendFailed(_, let sentence),
              .ended(let sentence, _): sentence
         case .unsure: Self.unsureSentence
@@ -300,7 +313,7 @@ final class MailReplyModel {
                 release(keepText: false)
                 phase = .ended(failure.message, openGmail: false)
             } else {
-                end(failure)
+                end(failure, maybeSent: outcomeUnknown)
             }
             await app.mailRouteFailed(error)
             return
@@ -310,11 +323,15 @@ final class MailReplyModel {
         phase = .sent
     }
 
-    /// Ends the sheet's work with the error's sentence. Nothing went out, so the card stays live: the model is let go
-    /// and his locked text waits for the card's next model.
-    private func end(_ failure: ACEAPIError) {
+    /// Ends the sheet's work with the error's sentence. The card stays live: the model is let go and his locked text
+    /// waits for the card's next model. With `maybeSent` (an earlier send of this draft had an unknown outcome and
+    /// this answer does not settle it) the sentence carries the caution, Open Gmail is offered, and the card's next
+    /// model shows the caution too.
+    private func end(_ failure: ACEAPIError, maybeSent: Bool = false) {
         release(keepText: true)
-        phase = .ended(failure.message, openGmail: failure.code == MailErrorCode.cannotReply)
+        if maybeSent, let buttonID { Self.maybeSent.insert(buttonID) }
+        let sentence = maybeSent ? "\(failure.message) \(Self.maybeSentSentence)" : failure.message
+        phase = .ended(sentence, openGmail: maybeSent || failure.code == MailErrorCode.cannotReply)
     }
 
     /// Lets go of this model for its card (on `sent` and `ended`), so the card's next tap starts a fresh one; with

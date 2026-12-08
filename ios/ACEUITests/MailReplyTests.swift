@@ -22,6 +22,8 @@ final class MailReplyTests: XCTestCase {
     private static let gone = "That draft is gone. If it was sent, it is in Sent in Gmail."
     private static let unsure = "Not sure it went. Check Sent in Gmail before trying again."
     private static let notThere = "That mail is no longer there."
+    private static let apiOff = "The Gmail API is off in your Google project. Turn it on, then try again."
+    private static let maybeSent = "An earlier try may have gone out. Check Sent in Gmail before sending again."
 
     /// The sign-in values of the stand-in's own check (`scripts/google-standin-check.mjs`).
     private static let client = "123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com"
@@ -220,6 +222,45 @@ final class MailReplyTests: XCTestCase {
         XCTAssertEqual(count(log, "drafts"), 1)
         let sentBody = edited.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
         XCTAssertEqual(lastDraft(log)?["body_sha256"] as? String, sha256(sentBody))
+    }
+
+    // MARK: (4c) A refusal after an unanswered send warns before a second mail can leave
+
+    func testRefusalAfterNoAnswerWarnsBeforeASecondSend() async throws {
+        let words = "Thanks Arun. Agreed."
+        let app = try await launchLive()
+        let review = askForReply(app, "reply to the first mail: \(words)", thread: Self.t1, text: words)
+        review.tap()
+        waitForThread(app, to: Self.arun)
+
+        // The mail goes out, but the answer comes too late: nobody on the phone knows.
+        try await mode("slowsend")
+        app.buttons["mail.reply.send"].tap()
+        XCTAssertTrue(waitForNote(app, Self.unreachable, timeout: 40), "note: \(noteText(app))")
+
+        // Try again is refused for another reason. That does not settle whether the first try went out.
+        try await mode("apioff")
+        app.buttons["mail.reply.send"].tap()
+        XCTAssertTrue(waitForNote(app, "\(Self.apiOff) \(Self.maybeSent)", timeout: 30), "note: \(noteText(app))")
+        XCTAssertFalse(app.buttons["mail.reply.send"].exists)
+        XCTAssertFalse(app.buttons["mail.reply.draft"].exists)
+        XCTAssertTrue(app.buttons["mail.reply.open"].exists, "Open Gmail is offered so he can look in Sent")
+        let log = try await googleLog()
+        XCTAssertEqual(count(log, "sent"), 1)
+        XCTAssertEqual(count(log, "drafts"), 1)
+        app.buttons["mail.reply.done"].tap()
+        XCTAssertTrue(element(app, "mail.reply.sheet").waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["thread.device.note.\(cardID(Self.t1, words))"].exists, "not recorded as sent")
+
+        // The card's next sheet opens with the caution above its buttons, and makes nothing by itself.
+        try await mode("ok")
+        reach(app, review).tap()
+        waitForThread(app, to: Self.arun)
+        XCTAssertTrue(waitForNote(app, Self.maybeSent, timeout: 5), "note: \(noteText(app))")
+        XCTAssertTrue(app.buttons["mail.reply.send"].isEnabled)
+        let after = try await googleLog()
+        XCTAssertEqual(count(after, "sent"), 1)
+        XCTAssertEqual(count(after, "drafts"), 1, "opening the sheet again makes no draft")
     }
 
     // MARK: (5) Also to the others
