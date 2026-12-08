@@ -9,6 +9,9 @@ import { POST as assistant } from '../../app/api/assistant/route';
 import { GET as messages } from '../../app/api/messages/route';
 import { PUT as calendar } from '../../app/api/calendar/route';
 import { POST as reset } from '../../app/api/dev/reset/route';
+import { POST as mailThread } from '../../app/api/mail/thread/route';
+import { POST as mailDraft } from '../../app/api/mail/draft/route';
+import { POST as mailSend } from '../../app/api/mail/send/route';
 import { State } from '../../lib/contract';
 
 process.env.ACE_STORE = 'memory';
@@ -35,7 +38,22 @@ describe('http routes', () => {
   it('health needs no auth', async () => {
     const r = await health();
     expect(r.status).toBe(200);
-    expect(await r.json()).toMatchObject({ ok: true, store: 'memory', assistant: 'stub' });
+    expect(await r.json()).toMatchObject({ ok: true, store: 'memory', assistant: 'stub', mail: 'ready' });
+  });
+
+  it('the mail routes need his session, then the lent token (4.21)', async () => {
+    const routes = [
+      [mailThread, { thread_id: '19b0c1d2e3f40001' }],
+      [mailDraft, { thread_id: '19b0c1d2e3f40001', basis: '19b0c1d2e3f40001', body: 'x', all: false }],
+      [mailSend, { draft_id: 'r-1', ticket: `v1.1.${'A'.repeat(43)}` }],
+    ] as const;
+    for (const [fn, body] of routes) {
+      expect((await fn(call('/api/mail/x', { method: 'POST', auth: false, body }))).status).toBe(401);
+      expect((await fn(call('/api/mail/x', { method: 'POST', auth: false, body, headers: { authorization: 'Bearer nope' } }))).status).toBe(401);
+      const r = await fn(call('/api/mail/x', { method: 'POST', body }));
+      expect(r.status).toBe(409);
+      expect((await r.json()).error.code).toBe('mail_not_connected');
+    }
   });
 
   it('state equals the design fixture except now', async () => {

@@ -1,5 +1,6 @@
 import pkg from '../../../package.json';
 import { assistantMode, handle, json, storeMode } from '../../../lib/http';
+import { mailHealth } from '../../../lib/mail/ticket';
 import { requireOpsSecret } from '../../../lib/ops/auth';
 import { getStore, requireServiceAccess, storeAccess } from '../../../lib/store';
 
@@ -17,7 +18,7 @@ const assistantHealth = (): 'stub' | 'live' | 'none' => {
  * The deep read needs the secret key: in session access it answers 503 `not_ready`.
  */
 export const GET = handle(async (req?: Request) => {
-  const base = { ok: true, store: storeMode(), assistant: assistantHealth(), access: storeAccess(), version: pkg.version };
+  const base = { ok: true, store: storeMode(), assistant: assistantHealth(), access: storeAccess(), mail: mailHealth(), version: pkg.version };
   if (req === undefined || new URL(req.url).searchParams.get('deep') !== '1') return json(base);
   requireOpsSecret(req);
   requireServiceAccess();
