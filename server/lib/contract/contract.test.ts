@@ -5,6 +5,7 @@ import {
   Action,
   AssistantRequest,
   DeviceAction,
+  ERROR_CODES,
   ERROR_STATUS,
   ErrorBody,
   HealthResponse,
@@ -16,6 +17,7 @@ import {
   MailReplyAction,
   MailReplyToolArgs,
   MailSendRequest,
+  MailTicket,
   MailSendResponse,
   MailThreadRequest,
   MailThreadResponse,
@@ -301,7 +303,37 @@ describe('mail contract (4.18 to 4.24)', () => {
     expect(MAIL_MESSAGES.not_found).toBe('That mail is no longer there.');
     expect(MAIL_MESSAGES.ticket_bad).toBe('That send is not valid.');
     expect(MAIL_MESSAGES.ticket_old).toBe('That send ran out of time. Open the reply again.');
-    expect(Object.keys(MAIL_MESSAGES)).toHaveLength(13);
+    expect(Object.keys(MAIL_MESSAGES)).toHaveLength(15);
+  });
+
+  it('mail_blocked and mail_cannot_reply are error codes with status 409', () => {
+    for (const c of ['mail_blocked', 'mail_cannot_reply'] as const) {
+      expect(ERROR_CODES).toContain(c);
+      expect(ERROR_STATUS[c]).toBe(409);
+      expect(ok(ErrorBody, { error: { code: c, message: MAIL_MESSAGES[c] } })).toBe(true);
+    }
+  });
+
+  it('the two new sentences, word for word', () => {
+    expect(MAIL_MESSAGES.mail_blocked).toBe('Your Google Workspace admin has turned off Gmail for apps. Ask them to allow ACE.');
+    expect(MAIL_MESSAGES.mail_cannot_reply).toBe('That mail cannot be answered from ACE. Open it in Gmail.');
+  });
+
+  it('every code of the 4.18 table has its sentence', () => {
+    const table = [
+      'mail_not_connected', 'mail_auth', 'mail_scope', 'mail_api_off', 'mail_blocked', 'mail_busy',
+      'mail_unreachable', 'mail_gone', 'mail_moved', 'mail_no_recipient', 'mail_cannot_reply', 'mail_send_off',
+    ] as const;
+    for (const c of table) {
+      expect(ERROR_CODES).toContain(c);
+      expect(MAIL_MESSAGES[c].length).toBeGreaterThan(0);
+    }
+  });
+
+  it('MailTicket accepts a 43-character mac and refuses 42 and 44', () => {
+    expect(ok(MailTicket, `v1.1796704200000.${'A'.repeat(43)}`)).toBe(true);
+    expect(ok(MailTicket, `v1.1796704200000.${'A'.repeat(42)}`)).toBe(false);
+    expect(ok(MailTicket, `v1.1796704200000.${'A'.repeat(44)}`)).toBe(false);
   });
 
   it('health mail: accepts the three values and refuses another', () => {
