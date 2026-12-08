@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { z } from 'zod';
-import { ERROR_STATUS, plainIssueMessage, type ErrorCode } from './contract';
+import { ERROR_STATUS, NOT_READY_MESSAGES, plainIssueMessage, type ErrorCode } from './contract';
 import type { Message } from './contract';
 import { StoreError, type StoredMessage } from './store/types';
 
@@ -13,6 +14,49 @@ export class ApiError extends Error {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+/**
+ * A part of the server that needs the database secret key, reached while the server runs without it (session
+ * access, 4.13). `handle()` answers it as 503 `not_ready` "This part is not set up yet." and logs nothing.
+ */
+export class NotReadyError extends ApiError {
+  constructor() {
+    super('not_ready', NOT_READY_MESSAGES.part);
+    this.name = 'NotReadyError';
+  }
+}
+
+/*
+ * The request scope: one mutable object per request, opened by `handle()`. In session access `requireUser` puts
+ * the verified access token here, and the store's database client for the request is made from it once. Nothing
+ * else reads the token: `sessionClient` hands it only to the factory it is given. The storage lives on
+ * `globalThis` because route bundles may each load their own copy of this module, while the store is shared.
+ */
+interface RequestScope {
+  token: string | null;
+  client: unknown;
+}
+const gs = globalThis as unknown as { __aceRequestScope?: AsyncLocalStorage<RequestScope> };
+const scopes = (gs.__aceRequestScope ??= new AsyncLocalStorage<RequestScope>());
+
+/** Records the caller's verified access token for the rest of this request. Outside a request it does nothing. */
+export function setSessionToken(token: string): void {
+  const scope = scopes.getStore();
+  if (!scope) return;
+  if (scope.token !== token) scope.client = undefined;
+  scope.token = token;
+}
+
+/**
+ * This request's database client, made by `make` from the caller's token on first use and kept for the rest of
+ * the request. Null when there is no request or no verified token in it.
+ */
+export function sessionClient<T>(make: (token: string) => T): T | null {
+  const scope = scopes.getStore();
+  if (!scope || scope.token === null) return null;
+  if (scope.client === undefined) scope.client = make(scope.token);
+  return scope.client as T;
 }
 
 export const storeMode = (): 'memory' | 'supabase' => (process.env.ACE_STORE === 'supabase' ? 'supabase' : 'memory');
@@ -70,26 +114,29 @@ function failureTag(e: unknown): string {
 const SERVER_ERROR = 'Something went wrong.';
 
 /**
- * Wraps a route handler: every ApiError, and anything unexpected, becomes the error body of 4.3. An unexpected
- * failure answers the fixed `server_error` and logs one line. In production a server not on Supabase serves
+ * Wraps a route handler: every ApiError (a `NotReadyError` too), and anything unexpected, becomes the error body
+ * of 4.3. An unexpected failure answers the fixed `server_error` and logs one line. Each call runs in its own
+ * request scope. In production a server not on Supabase serves
  * nothing: every route answers `server_error` (the dev routes `not_found`).
  */
 export function handle<A extends unknown[]>(fn: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
-  return async (...args: A) => {
-    const req = args[0] instanceof Request ? args[0] : undefined;
-    if (memoryInProduction()) {
-      if (req && new URL(req.url).pathname.startsWith('/api/dev/')) return errorResponse('not_found', 'Not found.');
-      logFailure(req, 'memory mode is refused in production');
-      return errorResponse('server_error', SERVER_ERROR);
-    }
-    try {
-      return await fn(...args);
-    } catch (e) {
-      if (e instanceof ApiError) return errorResponse(e.code, e.message, e.details);
-      logFailure(req, failureTag(e));
-      return errorResponse('server_error', SERVER_ERROR);
-    }
-  };
+  return (...args: A) =>
+    // a fresh scope for every request: a token never outlives the request that brought it
+    scopes.run({ token: null, client: undefined }, async () => {
+      const req = args[0] instanceof Request ? args[0] : undefined;
+      if (memoryInProduction()) {
+        if (req && new URL(req.url).pathname.startsWith('/api/dev/')) return errorResponse('not_found', 'Not found.');
+        logFailure(req, 'memory mode is refused in production');
+        return errorResponse('server_error', SERVER_ERROR);
+      }
+      try {
+        return await fn(...args);
+      } catch (e) {
+        if (e instanceof ApiError) return errorResponse(e.code, e.message, e.details);
+        logFailure(req, failureTag(e));
+        return errorResponse('server_error', SERVER_ERROR);
+      }
+    });
 }
 
 /** The clock of 4.1: real time, except in memory mode where `x-ace-now` overrides it. */

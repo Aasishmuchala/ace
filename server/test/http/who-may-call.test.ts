@@ -66,43 +66,53 @@ describe('the routes on disk', () => {
   });
 });
 
-describe('app routes', () => {
-  for (const r of of('app')) {
-    it(`${r.method} ${r.path}: no header, a connector key, the cron secret and the dev token all get 401, with no call out`, async () => {
-      for (const bearer of [undefined, CONNECTOR, CRON, DEV_TOKEN, '']) {
-        const res = await call(r, bearer);
-        expect(res.status, String(bearer)).toBe(401);
-        expect((await res.json()).error.code).toBe('unauthorized');
-      }
-      expect(fetched).not.toHaveBeenCalled();
+// T42: the same refusals in both accesses (with the secret key, and without it, where the server acts with his
+// session). A credential that does not pass never reaches a `not_ready` answer, a query or a call out.
+for (const access of ['session', 'service'] as const) {
+  describe(`${access} access`, () => {
+    beforeEach(() => {
+      if (access === 'service') process.env.SUPABASE_SECRET_KEY = 'placeholder-not-a-key';
     });
-  }
-});
 
-describe('the connector route', () => {
-  for (const r of of('connector')) {
-    it(`${r.method} ${r.path}: no header, an app session token, the cron secret and the dev token all get 401, with no call out`, async () => {
-      for (const bearer of [undefined, SESSION, CRON, DEV_TOKEN, 'ace_short']) {
-        const res = await call(r, bearer);
-        expect(res.status, String(bearer)).toBe(401);
+    describe('app routes', () => {
+      for (const r of of('app')) {
+        it(`${r.method} ${r.path}: no header, a connector key, the cron secret and the dev token all get 401, with no call out`, async () => {
+          for (const bearer of [undefined, CONNECTOR, CRON, DEV_TOKEN, '']) {
+            const res = await call(r, bearer);
+            expect(res.status, String(bearer)).toBe(401);
+            expect((await res.json()).error.code).toBe('unauthorized');
+          }
+          expect(fetched).not.toHaveBeenCalled();
+        });
       }
-      expect(fetched).not.toHaveBeenCalled();
     });
-  }
-});
 
-describe('ops routes', () => {
-  for (const r of [...of('ops'), ...of('public')]) {
-    const query = r.path === '/api/health' ? '?deep=1' : '?force=1';
-    it(`${r.method} ${r.path}${query}: no header, a connector key, an app session token and the dev token all get 401`, async () => {
-      for (const bearer of [undefined, CONNECTOR, SESSION, DEV_TOKEN, CRON.slice(0, 39), `${CRON}c`]) {
-        const res = await call(r, bearer, query);
-        expect(res.status, String(bearer)).toBe(401);
+    describe('the connector route', () => {
+      for (const r of of('connector')) {
+        it(`${r.method} ${r.path}: no header, an app session token, the cron secret and the dev token all get 401, with no call out`, async () => {
+          for (const bearer of [undefined, SESSION, CRON, DEV_TOKEN, 'ace_short']) {
+            const res = await call(r, bearer);
+            expect(res.status, String(bearer)).toBe(401);
+          }
+          expect(fetched).not.toHaveBeenCalled();
+        });
       }
-      expect(fetched).not.toHaveBeenCalled();
     });
-  }
-});
+
+    describe('ops routes', () => {
+      for (const r of [...of('ops'), ...of('public')]) {
+        const query = r.path === '/api/health' ? '?deep=1' : '?force=1';
+        it(`${r.method} ${r.path}${query}: no header, a connector key, an app session token and the dev token all get 401`, async () => {
+          for (const bearer of [undefined, CONNECTOR, SESSION, DEV_TOKEN, CRON.slice(0, 39), `${CRON}c`]) {
+            const res = await call(r, bearer, query);
+            expect(res.status, String(bearer)).toBe(401);
+          }
+          expect(fetched).not.toHaveBeenCalled();
+        });
+      }
+    });
+  });
+}
 
 describe('dev routes and the dev clock', () => {
   for (const r of of('dev')) {

@@ -51,6 +51,8 @@ describe('supabase store without a database', () => {
     await expect(s.touchConnectorToken('', 'x', 't')).rejects.toThrow('no user id');
   });
   it('a missing configuration is a plain error that names no value', async () => {
+    // service access (a secret key is set) with no URL; without the key the store is in session access (T42)
+    process.env.SUPABASE_SECRET_KEY = 'placeholder-not-a-key';
     const s = createSupabaseStore();
     await expect(s.getSettings(randomUUID())).rejects.toThrow('not configured');
   });
