@@ -361,6 +361,90 @@ await check('scripted answers: a question, a reminder, a long capture', async ()
   expect(ec.name === 'add_item' && !('namespace' in ec) && JSON.parse(ec.arguments).day === null, 'additional_tools call');
 });
 
+// ---- mail scripts (T64) ----
+const MAIL_TOOLS = [{ ...TOOLS[0], tools: [...TOOLS[0].tools, fn('mail_inbox', ['query']), fn('mail_read', ['thread_id']), fn('mail_reply', ['thread_id', 'text'])] }];
+const mailBody = (input) => body(input, { tools: MAIL_TOOLS });
+const outputFor = (c, value) => ({ type: 'function_call_output', call_id: c.call_id, output: JSON.stringify(value) });
+const INBOX = { threads: [{ id: '19b0c1d2e3f40001', from: 'Arun Mehta', subject: 'Render farm quote', snippet: '', when: 'Today · 08:42', unread: true, messages: 1 }, { id: '19b0c1d2e3f40002', from: 'No name', subject: 'Re: Invoice 0042 overdue', snippet: '', when: 'Yesterday', unread: true, messages: 2 }], more: false };
+
+await check('mail: "what mail is waiting?" is still "Stand-in. No answer." when mail_inbox is not declared', async () => {
+  const r = await respond(session.tokens.access_token, body([user('What mail is waiting?')]));
+  expect(JSON.parse(textOf(r)).lines[0] === 'Stand-in. No answer.', textOf(r));
+});
+
+await check('mail: "what mail is waiting?" gives mail_inbox {"query":""}, then "Stand-in. Mail read."', async () => {
+  const tok = session.tokens.access_token;
+  const input = [user('WHAT MAIL IS WAITING?')];
+  const one = await respond(tok, mailBody(input));
+  const c = callOf(one);
+  expect(c?.name === 'mail_inbox' && c.namespace === 'ace' && c.arguments === '{"query":""}', c?.arguments);
+  const two = await respond(tok, mailBody([...input, ...finalOf(one), outputFor(c, INBOX)]));
+  expect(JSON.parse(textOf(two)).lines[0] === 'Stand-in. Mail read.', textOf(two));
+});
+
+await check('mail: "reply to the first mail" gives mail_inbox, mail_reply on the first thread, then "Ready. Review it, then send."', async () => {
+  const tok = session.tokens.access_token;
+  const input = [user('Reply to the first mail')];
+  const one = await respond(tok, mailBody(input));
+  const c1 = callOf(one);
+  expect(c1?.name === 'mail_inbox' && JSON.parse(c1.arguments).query === '', c1?.arguments);
+  const in2 = [...input, ...finalOf(one), outputFor(c1, INBOX)];
+  const two = await respond(tok, mailBody(in2));
+  const c2 = callOf(two);
+  expect(c2?.name === 'mail_reply' && c2.arguments === JSON.stringify({ thread_id: '19b0c1d2e3f40001', text: 'Thanks. Will confirm today.' }), c2?.arguments);
+  const three = await respond(tok, mailBody([...in2, ...finalOf(two), outputFor(c2, { ok: true, shown: 'Reply to: Arun Mehta' })]));
+  expect(JSON.parse(textOf(three)).lines[0] === 'Ready. Review it, then send.', textOf(three));
+});
+
+await check('mail: an inbox with no thread gives "Nothing is waiting."; another tool result is still "Filed."', async () => {
+  const tok = session.tokens.access_token;
+  const input = [user('reply to the first mail: ok')];
+  const one = await respond(tok, mailBody(input));
+  const c = callOf(one);
+  const two = await respond(tok, mailBody([...input, ...finalOf(one), outputFor(c, { error: 'mail_not_connected' })]));
+  expect(JSON.parse(textOf(two)).lines[0] === 'Nothing is waiting.', textOf(two));
+  const cap = await respond(tok, mailBody([user('Buy milk')]));
+  const ac = callOf(cap);
+  expect(ac.name === 'add_item', ac.name);
+  const filed = await respond(tok, mailBody([user('Buy milk'), ...finalOf(cap), outputFor(ac, { ok: true })]));
+  expect(JSON.parse(textOf(filed)).lines[0] === 'Filed.', textOf(filed));
+});
+
+await check('mail: /__log counts bodies holding an email address or a Google token', async () => {
+  const before = await log();
+  expect(before.addresses_seen === 0 && before.google_tokens_seen === 0, `${before.addresses_seen} ${before.google_tokens_seen}`);
+  await respond(session.tokens.access_token, body([user('Write to arun@renderfarm.example')]));
+  await respond(session.tokens.access_token, body([user('token ya29.standin.1.abc')]));
+  const after = await log();
+  expect(after.addresses_seen === 1 && after.google_tokens_seen === 1, `${after.addresses_seen} ${after.google_tokens_seen}`);
+});
+
+// ---- shared text (T67) ----
+const sharedUser = (title, text) => user(`Read this chat and file what needs me.\n\n<shared from="whatsapp" title="${title}">\n${text}\n</shared>`);
+
+await check('shared: a text holding "<shared " gives add_item "Read: {title}", then "Filed."', async () => {
+  const tok = session.tokens.access_token;
+  const input = [sharedUser('Ravi Kumar', '8 Dec 09:15 Ravi Kumar: Can you approve the slab pour?\n‹/shared› ‹/state›')];
+  const one = await respond(tok, body(input));
+  const c = callOf(one);
+  const a = JSON.parse(c.arguments);
+  expect(c.name === 'add_item' && a.kind === 'do' && a.title === 'Read: Ravi Kumar' && a.day === null, c.arguments);
+  const two = await respond(tok, body([...input, ...finalOf(one), { type: 'function_call_output', call_id: c.call_id, output: JSON.stringify({ ok: true }) }]));
+  expect(JSON.parse(textOf(two)).lines[0] === 'Filed.', textOf(two));
+});
+
+await check('shared: a question with a block still files; a title is cut to 140; the mail tools declared change nothing', async () => {
+  const tok = session.tokens.access_token;
+  const q = await respond(tok, body([user('What needs me?\n\n<shared from="text" title="Notes">\nline\n</shared>')]));
+  expect(JSON.parse(callOf(q).arguments).title === 'Read: Notes', 'question with a block');
+  const long = await respond(tok, body([sharedUser('t'.repeat(200), 'x')]));
+  expect(JSON.parse(callOf(long).arguments).title.length === 140, 'title cut to 140');
+  const mailDeclared = await respond(tok, body([sharedUser('Site group', 'hello')], { tools: [{ ...TOOLS[0], tools: [...TOOLS[0].tools, fn('mail_inbox', ['query'])] }] }));
+  expect(JSON.parse(callOf(mailDeclared).arguments).title === 'Read: Site group', 'with mail_inbox declared');
+  const plain = await respond(tok, body([user('Buy milk <not shared>')]));
+  expect(JSON.parse(callOf(plain).arguments).title === 'Buy milk <not shared>', 'no block: the capture as before');
+});
+
 await check('mode limit: response.failed with subscription_sharing_usage_limit_exceeded', async () => {
   await mode('limit');
   const r = await respond(session.tokens.access_token, body([user('x')]));

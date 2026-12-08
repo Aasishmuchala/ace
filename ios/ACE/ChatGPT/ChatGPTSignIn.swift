@@ -72,12 +72,14 @@ final class ChatGPTSignIn: NSObject, ASWebAuthenticationPresentationContextProvi
         sheet.presentationContextProvider = self
         sheet.prefersEphemeralWebBrowserSession = false
         self.sheet = sheet
+        let presenter = Self.topViewController()
         if !sheet.start() { ending.finish(.sheetClosed(cancelled: false)) }
 
         let end = await ending.value()
         listener.stop()
         sheet.cancel()
         self.sheet = nil
+        await Self.waitUntilClosed(on: presenter)
 
         switch end {
         case .sheetClosed(let cancelled):
@@ -151,6 +153,25 @@ final class ChatGPTSignIn: NSObject, ASWebAuthenticationPresentationContextProvi
     /// 32 random bytes as base64url (43 characters).
     private static func random() -> String? {
         randomBytes().map(PKCE.verifier(from:))
+    }
+
+    /// The view controller the sheet is presented on: the top of the key window's chain when it starts.
+    private static func topViewController() -> UIViewController? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        var top = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+
+    /// After `cancel()` the sheet still slides away; UIKit refuses a presentation on `presenter` until it is gone, and
+    /// SwiftUI does not try again (the one-time notice would never show). Returns once `presenter` presents nothing and
+    /// runs no transition, or after 2 s, so sign-in never hangs here.
+    private static func waitUntilClosed(on presenter: UIViewController?) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline, let presenter,
+              presenter.presentedViewController != nil || presenter.transitionCoordinator != nil {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {

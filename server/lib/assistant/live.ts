@@ -22,18 +22,25 @@ import {
   SetPersonPhoneArgs,
   UpdateItemArgs,
   Block,
+  MAIL_MESSAGES,
+  MailInboxToolArgs,
+  MailReadToolArgs,
+  MailReplyToolArgs,
+  NOT_READY_MESSAGES,
 } from '../contract';
 import type { Domain } from '../domain';
 import { getDomain } from '../domain/instance';
 import { getState } from '../domain/state';
 import { deskReader, type DeskReader } from '../desk';
 import { logToolFailure, toMessage } from '../http';
-import { DEVICE_TOOL_KINDS, deviceCard, istDay, matchShortcut, PERSON_KINDS, shortcutShown, type DeviceInput } from '../rules';
+import { inbox as mailInbox, maskText, MailError, read as mailRead, resolve as mailResolve } from '../mail';
+import { sharedBlock, sharedInput, sharedStored } from '../mail/shared';
+import { DEVICE_TOOL_KINDS, deviceCard, istDay, mailReplyCard, matchShortcut, PERSON_KINDS, shortcutShown, type DeviceInput, type MailCardInput } from '../rules';
 import { getStore } from '../store';
 import type { Store, StoredMessage } from '../store/types';
 import type { Assistant } from './index';
 import { stateBlock, SYSTEM_PROMPT, turnMessages } from './prompt';
-import { buildBlocks, failureBlocks, parseReply, REPLY_FORMAT } from './reply';
+import { buildBlocks, failureBlocks, parseReply, REPLY_FORMAT, type ReplyContext } from './reply';
 import { TOOLS } from './tools';
 
 /** The one method of the SDK client the assistant uses. Tests inject a mock with the same shape. */
@@ -85,6 +92,54 @@ export interface DeskTurn {
   source: string | null;
 }
 
+/**
+ * Mail use within one turn (4.22), the same on both providers (the relay carries it in the signed notes, rule 7).
+ * It never holds the token or an address.
+ */
+export interface MailTurn {
+  /** True from the moment a mail tool returned data (or from the start, for shared text): the fence of 4.22 applies. */
+  outside: boolean;
+  /** Mail tool calls so far (rule 4). */
+  calls: number;
+  /** A mail tool returned data: the reply ends with the source block "Gmail · just now". */
+  source: boolean;
+  /** Ids of the items `add_item` filed in this turn (rule 6: their op buttons stay). */
+  filed: string[];
+  /** `add_item` calls made while the turn was outside (rule 3). */
+  adds: number;
+  /** The reply card's inputs, once `mail_reply` made one (one per turn). */
+  card: MailCardInput | null;
+  /** A Gmail call of this turn was refused with `mail_auth`: the answer carries `mail_error: "auth"` (4.20). */
+  auth: boolean;
+}
+
+export const newMailTurn = (outside = false): MailTurn => ({ outside, calls: 0, source: false, filed: [], adds: 0, card: null, auth: false });
+
+/** The source block of a turn in which a mail tool returned data (4.20). */
+export const MAIL_SOURCE = 'Gmail · just now';
+
+/**
+ * The only way to his Gmail: T63's reader and resolver, and the health of 4.18 (`off` means `mail_reply` answers
+ * `not_ready`). Tests and the live eval inject their own; nothing else here reaches Gmail.
+ */
+export interface MailAccess {
+  inbox: typeof mailInbox;
+  read: typeof mailRead;
+  resolve: typeof mailResolve;
+  health(): Promise<'ready' | 'drafts' | 'off'>;
+}
+
+/**
+ * The real reader and resolver. The ticket module is loaded when it is first needed: it reads the turn secret
+ * from `relay.ts`, which imports this file, so a static import would close a loop at load time.
+ */
+export const gmailAccess: MailAccess = {
+  inbox: mailInbox,
+  read: mailRead,
+  resolve: mailResolve,
+  health: async () => (await import('../mail/ticket')).mailHealth(),
+};
+
 /** What a tool call runs with. Both providers build one per turn (the relay once per step, from the turn's notes). */
 export interface ToolEnv {
   store: Store;
@@ -98,6 +153,14 @@ export interface ToolEnv {
   device?: DeviceInput[];
   /** The names of his Shortcuts ACE may run, as the phone sent them (4.14). */
   shortcuts?: string[];
+  /**
+   * The Google token the phone lent with this request (`x-ace-mail`, 4.18), or null. Used for this request's mail
+   * tools only: never copied into `mailTurn`, a note, a result, a log line or a stored message.
+   */
+  mailToken?: string | null;
+  /** Default: `gmailAccess`. */
+  mail?: MailAccess;
+  mailTurn?: MailTurn;
 }
 
 /** Desk tool calls allowed in one turn (4.8); the next gets the error result `desk_busy` without a desk call. */
@@ -116,6 +179,9 @@ const ARGS = {
   find_items: FindItemsToolArgs.strict(),
   desk_overview: z.object({}).strict(),
   desk_project: z.object({ query: z.string() }).strict(),
+  mail_inbox: MailInboxToolArgs.strict(),
+  mail_read: MailReadToolArgs.strict(),
+  mail_reply: MailReplyToolArgs.strict(),
   // 4.15: every limit of the tool; the needs of each kind are checked in `deviceAction`
   device_action: z
     .object({
@@ -269,6 +335,123 @@ async function deviceAction(env: ToolEnv, a: z.infer<(typeof ARGS)['device_actio
   return { ok: true, result: { ok: true, kind: a.kind, shown: card.shown } };
 }
 
+/* ---- The mail tools (4.20, 4.21) and the fence (4.22) ---- */
+
+/** Mail tool calls allowed in one turn; the fifth gets `too_many` (rule 4). */
+export const MAX_MAIL_CALLS = 4;
+/** `add_item` calls allowed in an outside turn; the seventh gets `too_many` (rule 3). */
+export const MAX_OUTSIDE_ADDS = 6;
+
+export const MAIL_TOOLS: ReadonlySet<string> = new Set(['mail_inbox', 'mail_read', 'mail_reply']);
+/** Tools refused in an outside turn (rule 2): every desk read, every change but `add_item`, and the device card. */
+export const OUTSIDE_REFUSED: ReadonlySet<string> = new Set([
+  'desk_overview',
+  'desk_project',
+  'update_item',
+  'schedule_item',
+  'close_item',
+  'hand_off',
+  'day_changed',
+  'set_person_phone',
+  'device_action',
+]);
+
+/**
+ * Rules 1 to 4 of 4.22, checked before a call's arguments are read. Null lets the call run. A mail call that passes
+ * rule 1 counts toward rule 4, whatever it then answers.
+ */
+export function fence(env: ToolEnv, name: string): ToolOutcome | null {
+  const m = (env.mailTurn ??= newMailTurn());
+  if (MAIL_TOOLS.has(name)) {
+    if ((env.deskTurn?.source ?? null) !== null) return refuse('desk_turn', 'No mail tool in a turn that read the desk.');
+    if (m.calls >= MAX_MAIL_CALLS) return refuse('too_many', 'At most four mail tool calls in one turn.');
+    m.calls += 1;
+    return null;
+  }
+  if (!m.outside) return null;
+  if (OUTSIDE_REFUSED.has(name)) return refuse('outside_turn', 'Mail or shared text was read in this turn: only add_item and find_items may run.');
+  if (name === 'add_item') {
+    if (m.adds >= MAX_OUTSIDE_ADDS) return refuse('too_many', 'At most six items filed in a turn that read mail or shared text.');
+    m.adds += 1;
+  }
+  return null;
+}
+
+/** Mail data came back: the turn is outside from here (4.22) and ends with the Gmail source block. */
+function mailData(env: ToolEnv): void {
+  const m = (env.mailTurn ??= newMailTurn());
+  m.outside = true;
+  m.source = true;
+}
+
+/** A Gmail failure as a tool error: its code and fixed sentence, nothing else (never the token). */
+function mailFailure(env: ToolEnv, e: unknown): ToolOutcome {
+  if (!(e instanceof MailError)) throw e;
+  if (e.mailCode === 'mail_auth') (env.mailTurn ??= newMailTurn()).auth = true;
+  if (e.mailCode === 'mail_too_big') return refuse('mail_too_big', 'That thread is too big to read here. Open it in Gmail.');
+  return refuse(e.mailCode, e.message);
+}
+
+/** The token lent with this request, or null. */
+const tokenOf = (env: ToolEnv): string | null => (typeof env.mailToken === 'string' && env.mailToken !== '' ? env.mailToken : null);
+const notConnected = (): ToolOutcome => refuse('mail_not_connected', MAIL_MESSAGES.mail_not_connected);
+
+/** `mail_inbox` and `mail_read`: T63's results as they are (masked, no address; ids never masked). */
+async function mailReadTool(env: ToolEnv, run: (mail: MailAccess, token: string) => Promise<unknown>): Promise<ToolOutcome> {
+  const token = tokenOf(env);
+  if (token === null) return notConnected();
+  let result: unknown;
+  try {
+    result = await run(env.mail ?? gmailAccess, token);
+  } catch (e) {
+    return mailFailure(env, e);
+  }
+  mailData(env);
+  return { ok: true, result };
+}
+
+/**
+ * `mail_reply` (4.21): resolves who the reply goes to from the thread, keeps the card's inputs in the turn and
+ * answers what the card says. No draft is made and nothing is sent. Addresses stay in the resolver's answer: only
+ * the masked display name, the masked subject and the count of others reach the card and the model.
+ */
+async function mailReply(env: ToolEnv, a: z.infer<(typeof ARGS)['mail_reply']>): Promise<ToolOutcome> {
+  const m = (env.mailTurn ??= newMailTurn());
+  if (m.card !== null) return refuse('too_many', 'At most one reply card in one turn.');
+  if (a.text.trim() === '') return refuse('bad_request', 'The reply needs its text.');
+  const token = tokenOf(env);
+  if (token === null) return notConnected();
+  const mail = env.mail ?? gmailAccess;
+  const health = await mail.health();
+  if (health === 'off') return refuse('not_ready', NOT_READY_MESSAGES.part);
+  let to: { toName: string; subject: string; others: number };
+  try {
+    const r = await mail.resolve(token, a.thread_id);
+    to = { toName: r.toName, subject: r.subject, others: r.othersShown.length };
+  } catch (e) {
+    return mailFailure(env, e);
+  }
+  const input: MailCardInput = {
+    threadId: a.thread_id,
+    toName: to.toName,
+    subject: maskText(to.subject),
+    text: a.text,
+    others: Math.min(to.others, 50),
+    send: health === 'ready',
+  };
+  const card = mailReplyCard(input);
+  if (!z.array(Block).safeParse(card.blocks).success) return refuse('bad_request', 'The arguments do not make a valid card.');
+  m.card = input;
+  mailData(env);
+  return { ok: true, result: { ok: true, shown: card.shown } };
+}
+
+/** The id of the item an `add_item` result filed, or null. */
+function filedId(result: unknown): string | null {
+  const item = (result as { item?: { id?: unknown } } | null)?.item;
+  return item && typeof item.id === 'string' ? item.id : null;
+}
+
 type Handler = (env: ToolEnv, input: unknown) => Promise<ToolOutcome>;
 
 /** Validates with `schema`, then runs. A failed validation is a `bad_request` tool result, never a write. */
@@ -289,7 +472,12 @@ function tool<S extends z.ZodType>(schema: S, run: (env: ToolEnv, args: z.infer<
 
 /** One handler per tool in `TOOLS`. A name with no handler gets an `unknown_tool` error result. */
 const HANDLERS: Record<string, Handler> = {
-  add_item: tool(ARGS.add_item, (env, a) => runOp(env, 'add_item', a)),
+  add_item: tool(ARGS.add_item, async (env, a) => {
+    const out = await runOp(env, 'add_item', a);
+    const id = out.ok ? filedId(out.result) : null;
+    if (id !== null) (env.mailTurn ??= newMailTurn()).filed.push(id);
+    return out;
+  }),
   update_item: tool(ARGS.update_item, (env, a) => runOp(env, 'update_item', a)),
   schedule_item: tool(ARGS.schedule_item, (env, a) => runOp(env, 'schedule', a)),
   close_item: tool(ARGS.close_item, (env, a) => {
@@ -312,14 +500,19 @@ const HANDLERS: Record<string, Handler> = {
     if ((env.device ?? []).length >= MAX_DEVICE_CARDS) return refuse('too_many', 'At most two device actions in one turn.');
     return tool(ARGS.device_action, deviceAction)(env, input);
   },
+  mail_inbox: tool(ARGS.mail_inbox, (env, a) => mailReadTool(env, (mail, token) => mail.inbox(token, a.query, env.now))),
+  mail_read: tool(ARGS.mail_read, (env, a) => mailReadTool(env, (mail, token) => mail.read(token, a.thread_id, env.now))),
+  mail_reply: tool(ARGS.mail_reply, mailReply),
 };
 
 const DECLARED = new Set(TOOLS.map((t) => t.name));
 
-/** Runs one tool call. Exported for tests. */
+/** Runs one tool call, behind the fence of 4.22. Exported for tests. */
 export async function runTool(env: ToolEnv, name: string, input: unknown): Promise<ToolOutcome> {
   const handler = Object.hasOwn(HANDLERS, name) && DECLARED.has(name) ? HANDLERS[name] : undefined;
   if (!handler) return { ok: false, error: 'unknown_tool', message: `There is no tool named "${name}".` };
+  const fenced = fence(env, name);
+  if (fenced) return fenced;
   try {
     return await handler(env, input);
   } catch (e) {
@@ -328,14 +521,25 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
   }
 }
 
+/** Where a call runs in its answer (4.22 rule 5): desk reads, then mail reads, then the rest, then the cards. */
+function runRank(name: string): number {
+  if (name === 'desk_overview' || name === 'desk_project') return 0;
+  if (name === 'mail_inbox' || name === 'mail_read') return 1;
+  if (name === 'mail_reply' || name === 'device_action') return 3;
+  return 2;
+}
+
 /**
- * The order the calls of one answer run in: as given, except that `device_action` calls run last. A desk read in the
- * same answer then always comes first, so a device call never slips in before it (and is refused as `desk_turn`).
- * Results still go back in the answer's order.
+ * The order the calls of one answer run in (4.22 rule 5): desk tools, then `mail_inbox` and `mail_read`, then the
+ * rest in the model's order, with `mail_reply` and `device_action` last. A desk read in the same answer then always
+ * comes first (a mail or device call after it is refused as `desk_turn`), and a mail read always comes before a
+ * change in the same answer (which is then refused as `outside_turn`). Results still go back in the answer's order.
  */
 export function runOrder(names: readonly string[]): number[] {
-  const idx = names.map((_, i) => i);
-  return [...idx.filter((i) => names[i] !== 'device_action'), ...idx.filter((i) => names[i] === 'device_action')];
+  return names
+    .map((name, i) => ({ i, r: runRank(name) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.i);
 }
 
 /** A tool outcome as the text the model reads (a Claude `tool_result` content, an OpenAI `function_call_output`). */
@@ -356,9 +560,17 @@ export interface PreparedTurn {
 /**
  * The preparation of one turn, shared by the Claude path and the relay: the last `HISTORY` stored messages before
  * `now` (never the message being answered), the day's rollover, then the open items, people and state as the
- * `<state>` block. The block holds no desk data and no phone numbers; `shortcuts` are the names the phone sent.
+ * `<state>` block. The block holds no desk data and no phone numbers; `shortcuts` are the names the phone sent;
+ * `mailConnected` says whether the request carried a Google token (never the token itself).
  */
-export async function prepareTurn(store: Store, domain: Domain, userId: string, now: Date, shortcuts: readonly string[] = []): Promise<PreparedTurn> {
+export async function prepareTurn(
+  store: Store,
+  domain: Domain,
+  userId: string,
+  now: Date,
+  shortcuts: readonly string[] = [],
+  mailConnected = false,
+): Promise<PreparedTurn> {
   const { messages: history } = await store.listMessages(userId, { before: now.toISOString(), limit: HISTORY });
   await domain.ensureRollover(userId, now);
   const [items, people, state] = await Promise.all([
@@ -374,6 +586,8 @@ export async function prepareTurn(store: Store, domain: Domain, userId: string, 
     neededMinutes: state.brief.day.needed_minutes,
     calendarKnown: state.brief.day.calendar_known,
     shortcuts,
+    name: state.profile.display_name,
+    mailConnected,
   });
   return { history, stateText };
 }
@@ -385,6 +599,8 @@ export interface LiveAssistantOptions {
   domain?: () => Domain;
   /** The desk reader for one turn. Default: the desk service's reader over the turn's store (`getDeskReader()` in production). */
   desk?: (store: Store) => DeskReader;
+  /** His Gmail. Default: `gmailAccess` (T63's reader and resolver). */
+  mail?: MailAccess;
   /** Default: `ACE_MODEL`, else `claude-opus-5-5`. */
   model?: string;
   /** Default: `TURN_BUDGET_MS`. Tests pass a short one. */
@@ -446,9 +662,15 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
       const domain = domainOf();
       const model = opts.model ?? process.env.ACE_MODEL ?? DEFAULT_MODEL;
       const usage: TurnUsage = { input: 0, output: 0, cache_read: 0, cache_write: 0, model, ms: 0, calls: 0, stop: null, tools: [] };
+      // Shared text (4.24): the turn is outside from its start (4.22), the model reads the masked block after his
+      // words, and only the note is stored with them; the shared text itself goes nowhere else.
+      const shared = turn.shared === undefined ? null : sharedBlock(turn.shared);
+      const mailTurn = newMailTurn(shared !== null);
+      const stored = shared === null ? text : sharedStored(text, shared.note);
+      const modelText = shared === null ? text : sharedInput(text, shared.block);
 
       // History is read strictly before `now`, so it never contains the message being answered.
-      const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text }], created_at: now.toISOString() });
+      const userMessage = await store.insertMessage(userId, { role: 'user', origin: 'chat', blocks: [{ type: 'text', text: stored }], created_at: now.toISOString() });
 
       // One clock for the whole turn: when it runs out the pending model call is dropped and nothing further runs.
       const clock = new AbortController();
@@ -457,11 +679,25 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
 
       const runTurn = async (): Promise<Block[]> => {
         const shortcuts = turn.shortcuts ?? [];
-        const { history, stateText } = await prepareTurn(store, domain, userId, now, shortcuts);
-        const messages = turnMessages(history, stateText, text);
+        const mailToken = turn.mailToken ?? null;
+        const { history, stateText } = await prepareTurn(store, domain, userId, now, shortcuts, mailToken !== null);
+        const messages = turnMessages(history, stateText, modelText);
         const client = makeClient();
         // The desk is reached only through the reader, only inside a tool call; the state block holds no desk data.
-        const env: ToolEnv = { store, domain, userId, now, desk: deskOf(store), deskTurn: { calls: 0, source: null }, device: [], shortcuts };
+        // Gmail likewise, only inside a mail tool, with the token of this request.
+        const env: ToolEnv = {
+          store,
+          domain,
+          userId,
+          now,
+          desk: deskOf(store),
+          deskTurn: { calls: 0, source: null },
+          device: [],
+          shortcuts,
+          mailToken,
+          mail: opts.mail ?? gmailAccess,
+          mailTurn,
+        };
 
         for (let call = 0; call < MAX_CALLS; call++) {
           if (signal.aborted) throw new TurnTimeout();
@@ -512,7 +748,14 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
           const reply = parseReply(finalText);
           if (!reply) return failureBlocks();
           const deskSource = env.deskTurn?.source ?? null;
-          return buildBlocks(reply, { store, userId, now, deskSource: deskSource === null ? null : `Sthyra Desk · ${deskSource}`, device: env.device });
+          return buildBlocks(reply, {
+            store,
+            userId,
+            now,
+            deskSource: deskSource === null ? null : `Sthyra Desk · ${deskSource}`,
+            device: env.device,
+            ...mailContext(mailTurn),
+          });
         }
         return failureBlocks();
       };
@@ -533,9 +776,14 @@ export function createLiveAssistant(opts: LiveAssistantOptions = {}): Assistant 
       // Always after his message, and roughly when the answer really arrived.
       const at = new Date(now.getTime() + Math.max(1, usage.ms)).toISOString();
       const assistantMessage = await store.insertMessage(userId, { role: 'assistant', origin: 'chat', blocks, usage, created_at: at });
-      return { userMessage: toMessage(userMessage), assistantMessage: toMessage(assistantMessage) };
+      return { userMessage: toMessage(userMessage), assistantMessage: toMessage(assistantMessage), mailError: mailTurn.auth ? 'auth' : null };
     },
   };
+}
+
+/** What `buildBlocks` needs of a turn's mail use: the fence's button rule, the card, the source block. */
+export function mailContext(m: MailTurn): Pick<ReplyContext, 'outside' | 'filed' | 'mailCard' | 'mailSource'> {
+  return { outside: m.outside, filed: m.filed, mailCard: m.card, mailSource: m.source ? MAIL_SOURCE : null };
 }
 
 /** The live assistant used by `getAssistant()` when `ACE_ASSISTANT=live`. */

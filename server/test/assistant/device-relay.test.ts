@@ -96,11 +96,11 @@ describe('the tool on the relay', () => {
     expect(p.properties.date!.format).toBe('date');
   });
 
-  it('every request body carries the eleven tools', async () => {
+  it('every request body carries the fourteen tools, device_action eleventh', async () => {
     const t = await setup();
     const s1 = await t.start('Remind me to call the bank.');
-    expect(body(s1).tools[0]!.tools.map((x) => x.name).at(-1)).toBe('device_action');
-    expect(body(s1).tools[0]!.tools).toHaveLength(11);
+    expect(body(s1).tools[0]!.tools.map((x) => x.name)[10]).toBe('device_action');
+    expect(body(s1).tools[0]!.tools).toHaveLength(14);
   });
 });
 
@@ -221,7 +221,8 @@ describe('Shortcuts on the relay', () => {
   it('the names sent with the turn are on the state line and in the notes; a name in any case matches, the stored spelling is used', async () => {
     const t = await setup();
     const s1 = await t.start('Run my focus shortcut.', ['Focus: Deep Work']);
-    expect(bodyText(s1)).toContain('\\nshortcuts: Focus: Deep Work\\nopen_items');
+    // T64: the name and mail lines of 4.20 follow the shortcuts line
+    expect(bodyText(s1)).toContain('\\nshortcuts: Focus: Deep Work\\nname: Aasish\\nmail: not connected\\nopen_items');
     expect(notesOf(s1).shortcuts).toEqual(['Focus: Deep Work']);
     const s2 = await t.next(s1, calls(deviceCall({ kind: 'shortcut', title: 'FOCUS: deep work', text: '90 min' }, 'c1')));
     expect(outputs(s2).c1).toEqual({ ok: true, kind: 'shortcut', shown: 'Shortcut: Focus: Deep Work; Input: 90 min' });
