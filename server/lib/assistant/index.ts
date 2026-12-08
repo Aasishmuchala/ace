@@ -6,13 +6,24 @@ import type { Store } from '../store/types';
 import { liveAssistant } from './live';
 import { stubAssistant } from './stub';
 
-/** What the phone sent with his text besides it: the names of his Shortcuts ACE may run (4.15). */
+/**
+ * What the phone sent with his text besides it: the names of his Shortcuts ACE may run (4.15), and the Google token
+ * it lent with this request (`x-ace-mail`, 4.18), used for this turn's mail tools only and never kept.
+ */
 export interface TurnOptions {
   shortcuts?: string[];
+  mailToken?: string | null;
+}
+
+export interface TurnAnswer {
+  userMessage: Message;
+  assistantMessage: Message;
+  /** `"auth"` when a Gmail call of the turn was refused with `mail_auth` (4.20); absent for a fixed reply. */
+  mailError?: 'auth' | null;
 }
 
 export interface Assistant {
-  reply(userId: string, text: string, now: Date, opts?: TurnOptions): Promise<{ userMessage: Message; assistantMessage: Message }>;
+  reply(userId: string, text: string, now: Date, opts?: TurnOptions): Promise<TurnAnswer>;
 }
 
 /** Assistant turns one user may start in one IST day, by default. */

@@ -54,7 +54,7 @@ function spyReader(answer: unknown = { counts: { projects: 4 } }) {
 beforeEach(() => resetFakeDesk());
 
 describe('the tool list', () => {
-  it('has exactly eleven tools in a fixed order, all strict, the desk tools then device_action last', () => {
+  it('has exactly fourteen tools in a fixed order, all strict, the desk tools, device_action, then the three mail tools (T64)', () => {
     expect(TOOLS.map((t) => t.name)).toEqual([
       'add_item',
       'update_item',
@@ -67,6 +67,9 @@ describe('the tool list', () => {
       'desk_overview',
       'desk_project',
       'device_action',
+      'mail_inbox',
+      'mail_read',
+      'mail_reply',
     ]);
     expect(TOOLS.every((t) => t.strict === true)).toBe(true);
   });

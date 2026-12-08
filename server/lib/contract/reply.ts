@@ -29,7 +29,7 @@ export type AssistantReply = z.infer<typeof AssistantReply>;
 /** Fixed message when the model's reply fails the schema. */
 export const REPLY_FAILURE_TEXT = 'That did not go through. Say it once more.';
 
-/** Assistant tool names (4.8). Desk tools are read only and always listed (T32). */
+/** Assistant tool names (4.8). Desk tools are read only and always listed (T32); the mail tools since T64 (4.20, 4.21). */
 export const ASSISTANT_TOOLS = [
   'add_item',
   'update_item',
@@ -42,6 +42,9 @@ export const ASSISTANT_TOOLS = [
   'desk_overview',
   'desk_project',
   'device_action',
+  'mail_inbox',
+  'mail_read',
+  'mail_reply',
 ] as const;
 
 export const ScheduleItemToolArgs = z.object({

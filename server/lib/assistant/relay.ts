@@ -20,7 +20,23 @@ import { getStore } from '../store';
 import type { Store } from '../store/types';
 import { dailyCapReached, dailyTurns, DAILY_CAP_TEXT, storeFixedReply } from './index';
 import type { DeviceInput } from '../rules';
-import { MAX_CALLS, prepareTurn, REFUSAL_TEXT, runOrder, runTool, toolResultText, type DeskTurn, type ToolEnv, type ToolOutcome, type TurnUsage } from './live';
+import {
+  gmailAccess,
+  mailContext,
+  MAX_CALLS,
+  newMailTurn,
+  prepareTurn,
+  REFUSAL_TEXT,
+  runOrder,
+  runTool,
+  toolResultText,
+  type DeskTurn,
+  type MailAccess,
+  type MailTurn,
+  type ToolEnv,
+  type ToolOutcome,
+  type TurnUsage,
+} from './live';
 import { dropNulls, functionCallOutput, inputFromMessages, OPENAI_DEFAULT_MODEL, readResponse, requestBodyFor } from './openai';
 import { turnMessages } from './prompt';
 import { buildBlocks, failureBlocks, parseReply } from './reply';
@@ -80,6 +96,32 @@ const TurnNotes = z.object({
   shortcuts: z.array(z.string()),
   /** True once OpenAI refused `text.format`: every later request states the schema in `instructions`. */
   fallback: z.boolean(),
+  /**
+   * Mail use in this turn (4.22 rule 7): the outside flag, the mail call count, the mail source flag, the ids of
+   * items filed in the turn, `add_item` calls while outside, the reply card's inputs (a masked name and subject, his
+   * text, a count; no address), and whether Gmail refused the token. Never the token: each continue request brings it again.
+   */
+  mail: z
+    .object({
+      outside: z.boolean(),
+      calls: z.number().int().min(0),
+      source: z.boolean(),
+      filed: z.array(z.string()),
+      adds: z.number().int().min(0),
+      card: z
+        .object({
+          threadId: z.string(),
+          toName: z.string(),
+          subject: z.string(),
+          text: z.string(),
+          others: z.number().int().min(0),
+          send: z.boolean(),
+        })
+        .strict()
+        .nullable(),
+      auth: z.boolean(),
+    })
+    .strict(),
 });
 type TurnNotes = z.infer<typeof TurnNotes>;
 
@@ -158,6 +200,8 @@ export interface RelayDeps {
   secret?: () => Buffer | null;
   /** The daily cap (4.4). Default: `ACE_DAILY_TURNS`. */
   cap?: () => number;
+  /** His Gmail. Default: T63's reader and resolver. */
+  mail?: MailAccess;
 }
 
 function resolve(deps: RelayDeps) {
@@ -170,6 +214,7 @@ function resolve(deps: RelayDeps) {
     deskOf: deps.desk ?? ((store: Store) => deskReader(store)),
     realNow: deps.realNow ?? Date.now,
     cap: deps.cap ?? dailyTurns,
+    mail: deps.mail ?? gmailAccess,
   };
 }
 type Ctx = ReturnType<typeof resolve>;
@@ -221,11 +266,26 @@ async function finish(
   // Always after his message.
   const at = new Date(clock.getTime() + Math.max(1, ms)).toISOString();
   const assistantMessage = await ctx.store.insertMessage(userId, { role: 'assistant', origin: 'chat', blocks, usage, created_at: at });
-  return done(ctx, userId, now, toMessage(userMessage), toMessage(assistantMessage), relayError);
+  return done(ctx, userId, now, toMessage(userMessage), toMessage(assistantMessage), relayError, p.notes.mail.auth ? 'auth' : null);
 }
 
-async function done(ctx: Ctx, userId: string, now: Date, user: Message, assistant: Message, relayError: RelayError | null): Promise<RelayStep> {
-  return { done: true, user_message: user, assistant_message: assistant, state: await getState(ctx.store, userId, now), relay_error: relayError };
+async function done(
+  ctx: Ctx,
+  userId: string,
+  now: Date,
+  user: Message,
+  assistant: Message,
+  relayError: RelayError | null,
+  mailError: 'auth' | null,
+): Promise<RelayStep> {
+  return {
+    done: true,
+    user_message: user,
+    assistant_message: assistant,
+    state: await getState(ctx.store, userId, now),
+    relay_error: relayError,
+    mail_error: mailError,
+  };
 }
 
 /** The failure of 4.14 rule 9 for a code the phone or the stream reported. */
@@ -246,17 +306,18 @@ const safeCode = (c: unknown): string | null => (typeof c === 'string' && /^[A-Z
  * Starts a turn (4.14): the secret, the daily cap (rule 6), the prepared turn of the Claude path, then the first
  * request. At the cap the answer is already `done:true` with the cap's fixed reply.
  */
-export async function startTurn(userId: string, req: RelayStartRequest, now: Date, deps: RelayDeps = {}): Promise<RelayStep> {
+export async function startTurn(userId: string, req: RelayStartRequest, now: Date, deps: RelayDeps = {}, mailToken: string | null = null): Promise<RelayStep> {
   const ctx = resolve(deps);
   if (req.text.trim() === '') throw new ApiError('bad_request', 'Say something first.');
   await ctx.domain.ensureRollover(userId, now);
   if (await dailyCapReached(ctx.store, userId, now, ctx.cap)) {
     const { userMessage, assistantMessage } = await storeFixedReply(ctx.store, userId, req.text, now, DAILY_CAP_TEXT, 'DailyCap');
-    return done(ctx, userId, now, userMessage, assistantMessage, null);
+    return done(ctx, userId, now, userMessage, assistantMessage, null, null);
   }
 
   const shortcuts = req.shortcuts ?? [];
-  const { history, stateText } = await prepareTurn(ctx.store, ctx.domain, userId, now, shortcuts);
+  // the state says whether a token came with this request; the token itself goes nowhere from here
+  const { history, stateText } = await prepareTurn(ctx.store, ctx.domain, userId, now, shortcuts, mailToken !== null);
   const input = inputFromMessages(turnMessages(history, stateText, req.text));
   const model = req.model ?? defaultModel();
   const began = ctx.realNow();
@@ -281,6 +342,7 @@ export async function startTurn(userId: string, req: RelayStartRequest, now: Dat
       device: [],
       shortcuts,
       fallback: false,
+      mail: newMailTurn(),
     },
   };
   return issue(ctx, p, requestBodyFor(model, input), userId, now);
@@ -302,7 +364,13 @@ function addUsage(notes: TurnNotes, response: Record<string, unknown>): void {
  * Continues a turn (4.14): checks the token (signature, user, the hash of the exact body, the 120 seconds), reads
  * what the stream ended with, runs the tools of the answer, and issues the next request or ends the turn.
  */
-export async function continueTurn(userId: string, req: RelayContinueRequest, now: Date, deps: RelayDeps = {}): Promise<RelayStep> {
+export async function continueTurn(
+  userId: string,
+  req: RelayContinueRequest,
+  now: Date,
+  deps: RelayDeps = {},
+  mailToken: string | null = null,
+): Promise<RelayStep> {
   const ctx = resolve(deps);
   const p = openTurn(req.turn, ctx.secret);
   if (!p || p.user !== userId) throw new ApiError('bad_request', TURN_INVALID_TEXT);
@@ -376,6 +444,7 @@ export async function continueTurn(userId: string, req: RelayContinueRequest, no
       now: clock,
       deskSource: deskSource === null ? null : `Sthyra Desk · ${deskSource}`,
       device: next.notes.device as DeviceInput[],
+      ...mailContext(next.notes.mail),
     });
     const unread = JSON.stringify(blocks) === JSON.stringify(failureBlocks());
     return finish(ctx, next, userId, now, blocks, unread ? 'failed' : null, unread ? 'BadReply' : null, status);
@@ -392,8 +461,12 @@ export async function continueTurn(userId: string, req: RelayContinueRequest, no
     deskTurn,
     device: next.notes.device as DeviceInput[],
     shortcuts: next.notes.shortcuts,
+    // the token of this continue request, for this step's mail tools only; the notes never hold it
+    mailToken,
+    mail: ctx.mail,
+    mailTurn: next.notes.mail as MailTurn,
   };
-  // device_action calls run after the answer's other calls (as on the Claude path); results go back in order
+  // the run order of 4.22 rule 5, as on the Claude path; results go back in order
   const outs: ToolOutcome[] = [];
   for (const i of runOrder(read.calls.map((c) => c.name))) {
     if (ctx.realNow() - p.began > TURN_LIFETIME_MS) return fail('failed', 'TurnTimeout', status);
@@ -409,6 +482,7 @@ export async function continueTurn(userId: string, req: RelayContinueRequest, no
   });
   next.notes.desk = { calls: deskTurn.calls, source: deskTurn.source };
   next.notes.device = env.device ?? [];
+  next.notes.mail = env.mailTurn ?? next.notes.mail;
   // Rule 4: a sixth request is never issued.
   if (p.step >= MAX_CALLS) return fail('failed', 'TooManyCalls', status);
   // Between steps: everything sent before, the whole answer unchanged and in order, then one result per call.

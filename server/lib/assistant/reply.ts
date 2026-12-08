@@ -2,7 +2,7 @@ import type { JSONOutputFormat } from '@anthropic-ai/sdk/resources/messages';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { AssistantReply, Block, REPLY_FAILURE_TEXT, type Button, type OpCall, type ReplyButton } from '../contract';
-import { chaseText, deviceCard, istDay, sourceLabel, waLink, type DeviceInput } from '../rules';
+import { chaseText, deviceCard, istDay, mailReplyCard, sourceLabel, waLink, type DeviceInput, type MailCardInput } from '../rules';
 import type { ItemRow, Store } from '../store/types';
 
 /**
@@ -76,6 +76,25 @@ export interface ReplyContext {
    * model's blocks and before any source block. None are drawn in a turn that read the desk (`deskSource` set).
    */
   device?: readonly DeviceInput[];
+  /**
+   * True when mail (or shared text) was read in this turn (4.22): of the model's buttons only `navigate` ones are
+   * drawn, and `op` ones whose item was filed in this turn (`filed`); `reply` and `chase` buttons are dropped.
+   */
+  outside?: boolean;
+  /** Ids of the items `add_item` filed in this turn. */
+  filed?: readonly string[];
+  /** The reply card `mail_reply` made in this turn (4.21), drawn after the device cards and before any source block. */
+  mailCard?: MailCardInput | null;
+  /** "Gmail · just now" when a mail tool returned data in this turn; else null. Set by the server, never by the model. */
+  mailSource?: string | null;
+}
+
+/** Rule 6 of 4.22: whether the model's button may be drawn in this turn. */
+function allowedInTurn(b: ReplyButton, ctx: ReplyContext): boolean {
+  if (!ctx.outside) return true;
+  if (b.kind === 'navigate') return true;
+  if (b.kind === 'op') return b.item_id !== null && (ctx.filed ?? []).includes(b.item_id);
+  return false;
 }
 
 /** One model button to a wire button, or null when the server rules drop it. */
@@ -141,6 +160,7 @@ export async function buildBlocks(reply: AssistantReply, ctx: ReplyContext): Pro
   const buttons: Button[] = [];
   for (const [i, b] of reply.buttons.entries()) {
     if (buttons.length === MAX_BUTTONS) break;
+    if (!allowedInTurn(b, ctx)) continue;
     const btn = await toButton(b, i + 1, ctx);
     if (btn) buttons.push(btn);
   }
@@ -155,6 +175,7 @@ export async function buildBlocks(reply: AssistantReply, ctx: ReplyContext): Pro
   // The cards come from the server's own `deviceCard`, never from the model's reply.
   if (!ctx.deskSource) {
     for (const [n, input] of (ctx.device ?? []).entries()) blocks.push(...deviceCard(input, { n }).blocks);
+    if (ctx.mailCard) blocks.push(...mailReplyCard(ctx.mailCard).blocks);
   }
 
   const cited: ItemRow[] = [];
@@ -171,6 +192,8 @@ export async function buildBlocks(reply: AssistantReply, ctx: ReplyContext): Pro
   }
   // The desk source is set by the server from the turn's tool results, never by the model; it comes last.
   if (ctx.deskSource) blocks.push({ type: 'source', text: ctx.deskSource });
+  // Likewise the Gmail source (4.20); a turn cannot hold both (4.22 rules 1 and 2).
+  if (ctx.mailSource) blocks.push({ type: 'source', text: ctx.mailSource });
 
   if (!blocks.some((b) => b.type === 'text' || b.type === 'headline')) return failureBlocks();
   const checked = z.array(Block).safeParse(blocks);

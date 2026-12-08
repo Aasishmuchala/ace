@@ -10,7 +10,14 @@
 //   - his text (after the last </state> and a blank line) ends with "?": reply lines ["Stand-in. No answer."];
 //   - his text starts with "remind me to " and device_action is declared: a device_action reminder call;
 //   - anything else: an add_item call with kind "do". Every other declared argument is sent as null.
+// Mail (T64), when mail_inbox is declared, before the rules above:
+//   - his text is "what mail is waiting?" (any case): mail_inbox {"query":""}, then after its result the final
+//     line ["Stand-in. Mail read."];
+//   - his text starts with "reply to the first mail" (any case): mail_inbox {"query":""}, then mail_reply with the
+//     first thread id of that result and the text "Thanks. Will confirm today.", then ["Ready. Review it, then send."]
+//     (["Nothing is waiting."] when the inbox result holds no thread).
 // Control: POST /__mode {"mode"}, POST /__reset, GET /__log (counts only; nothing it logs holds a token).
+// /__log also counts request bodies that hold an email address (addresses_seen) or a Google token (google_tokens_seen).
 
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -70,7 +77,7 @@ function reset() {
     refresh: new Map(), // refresh token -> {client_id, scope, family, state: live|used|revoked}
     secrets: new Set(), // every access and refresh token ever issued (for token_in_url)
     calls: new Map(), // call_id -> {reasoning id, encrypted_content} from the stand-in's own answers
-    log: { authorize: 0, token: 0, refresh: 0, revoke: 0, models: 0, responses: 0, bad_requests: 0, token_in_url: 0 },
+    log: { authorize: 0, token: 0, refresh: 0, revoke: 0, models: 0, responses: 0, bad_requests: 0, token_in_url: 0, addresses_seen: 0, google_tokens_seen: 0 },
   };
 }
 reset();
@@ -410,6 +417,37 @@ function hisText(b) {
 
 const reply = (lines) => JSON.stringify({ headline: null, lines, rows: [], buttons: [], cite_item_ids: [] });
 
+const MAIL_REPLY_TEXT = 'Thanks. Will confirm today.';
+
+/** The function call an output answers (by call_id, earlier in input), or null. */
+function callFor(b, output) {
+  return b.input.find((x) => x?.type === 'function_call' && x.call_id === output?.call_id) ?? null;
+}
+
+/** The mail scripts (T64), or null when the text is not one of them or mail_inbox is not declared. */
+function mailScript(b, call) {
+  const tools = declared(b);
+  if (!tools.has('mail_inbox')) return null;
+  const text = hisText(b).toLowerCase();
+  const asks = text === 'what mail is waiting?';
+  const replies = text.startsWith('reply to the first mail');
+  if (!asks && !replies) return null;
+  const last = b.input[b.input.length - 1];
+  if (last?.type !== 'function_call_output') return call('mail_inbox', { query: '' });
+  const answered = callFor(b, last)?.name;
+  if (asks) return answered === 'mail_inbox' ? { kind: 'text', text: reply(['Stand-in. Mail read.']) } : null;
+  if (answered === 'mail_reply') return { kind: 'text', text: reply(['Ready. Review it, then send.']) };
+  if (answered !== 'mail_inbox') return null;
+  let first = null;
+  try {
+    first = JSON.parse(last.output)?.threads?.[0]?.id ?? null;
+  } catch {
+    first = null;
+  }
+  if (typeof first !== 'string' || !tools.has('mail_reply')) return { kind: 'text', text: reply(['Nothing is waiting.']) };
+  return call('mail_reply', { thread_id: first, text: MAIL_REPLY_TEXT });
+}
+
 /** The scripted answer: {kind:'call', name, args} or {kind:'text', text}. */
 function script(b) {
   const tools = declared(b);
@@ -419,6 +457,8 @@ function script(b) {
     return { kind: 'call', name, namespace: tools.get(name)?.namespace ?? null, args: { ...args, ...given } };
   };
   if (S.mode === 'tools') return call('find_items', { query: 'x', include_closed: false });
+  const mail = mailScript(b, call);
+  if (mail) return mail;
   const last = b.input[b.input.length - 1];
   if (last?.type === 'function_call_output' || last?.type === 'custom_tool_call_output') return { kind: 'text', text: reply(['Filed.']) };
   const text = hisText(b);
@@ -461,7 +501,11 @@ async function responses(req, res) {
   if (!bearer(req, res)) return;
   let b;
   try {
-    b = JSON.parse(await readBody(req));
+    const raw = await readBody(req);
+    // what reached the model: an email address or a Google access token in a body is a leak (T64)
+    if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/.test(raw)) S.log.addresses_seen += 1;
+    if (raw.includes('ya29.')) S.log.google_tokens_seen += 1;
+    b = JSON.parse(raw);
   } catch {
     return bad(res, 400, apiError('invalid_json', 'Body is not JSON.', 'body'));
   }

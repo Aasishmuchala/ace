@@ -4,11 +4,13 @@ The in-app assistant on the Claude Messages API with tool use.
 
 | File | What it holds |
 |---|---|
-| `tools.ts` | The tool declarations of 4.8 and 4.15 and nothing else: eleven literals, `strict: true` (eight item tools, then `desk_overview`, `desk_project`, then `device_action`). |
+| `tools.ts` | The tool declarations of 4.8, 4.15, 4.20 and 4.21 and nothing else: fourteen literals, `strict: true` (eight item tools, then `desk_overview`, `desk_project`, then `device_action`, then `mail_inbox`, `mail_read`, `mail_reply`). |
 | `reply.ts` | The final-reply format (`output_config.format`, from the contract's zod `AssistantReply`) and the server rules of 4.8. |
 | `prompt.ts` | The static system prompt, the `<state>` block, and the turn's messages. |
 | `live.ts` | The turn: tool validation and dispatch, the loop, stop reasons, storing both messages and usage. |
-| `evals.ts` | `runEvals` and the 14 cases (the last three are the device cards of T49), `runDeskEvals` and the four desk cases of group L (plain code, no test framework). |
+| `evals.ts` | `runEvals` and the 14 cases (the last three are the device cards of T49), `runDeskEvals` and the four desk cases of group L, `runMailEvals` and the four mail cases of group M (T64; plain code, no test framework). |
+| `stub.ts` | The offline assistant: the two mail forms (T64), the reminder card, a fixed line for questions, a task for anything else. |
+| `relay.ts`, `openai.ts` | The ChatGPT plan path (4.14): the signed turn, the Responses request bodies. |
 
 ## Request (every call of every turn)
 
@@ -44,7 +46,7 @@ Every argument is parsed with a strict zod copy of the 4.3 schema before use (un
 `close_item` maps to `complete`, `drop` or `decide`; `find_items` reads the store directly. `set_person_phone` never returns the number.
 
 Strict-schema budget per request (all strict schemas, the reply included): at most 20 strict tools, 24 optional and
-16 union-typed parameters. Used now: 11 tools, 18 optional, 6 unions. `test/assistant/tools.test.ts` checks it.
+16 union-typed parameters. Used now: 14 tools, 18 optional, 6 unions. `test/assistant/tools.test.ts` checks it.
 
 ### The desk tools (T32)
 
@@ -86,6 +88,46 @@ is a 400) and passes it as `reply(userId, text, now, { shortcuts })`.
 
 The stub: a line that starts with "remind me to " (any case) gets "Ready. Tap to add." and the reminder card for the
 rest of the line, from the same `deviceCard`; it files nothing.
+
+### Gmail (T64, 4.20 to 4.22)
+
+`mail_inbox {query}`, `mail_read {thread_id}` and `mail_reply {thread_id, text}`: strict, no optional argument. The
+phone lends a Google token in `x-ace-mail` on `POST /api/assistant`, `/turn` and `/turn/continue`; the routes read it
+with `mailToken(req)` and pass it as `TurnOptions.mailToken` (Claude path, stub) or the last argument of
+`startTurn` / `continueTurn` (relay). It lives in `ToolEnv.mailToken` for that request only: never in `MailTurn`,
+the signed turn, a note, a tool result, a `request_body`, a stored message, a log line or an answer. The relay
+reads it again from every continue request.
+
+- Gmail is reached only through `MailAccess` (`gmailAccess`: T63's `inbox`, `read`, `resolve`, and `mailHealth()`
+  loaded on first use, since `mail/ticket.ts` imports `relay.ts`). `createLiveAssistant({ mail })`,
+  `RelayDeps.mail` and `createStubAssistant(mail)` take another one (tests, the evals' fixed mailbox `evalMail`).
+- Results of `mail_inbox` and `mail_read` are T63's, as they are: masked, no address, ids never masked. No token:
+  `mail_not_connected`. A `MailError` becomes a tool error with its `mailCode` and fixed sentence (`mail_too_big`
+  has its own line). `mail_auth` sets `MailTurn.auth`, and the answer (`POST /api/assistant`, a finished relay step)
+  carries `mail_error: "auth"`; otherwise `null` (a fixed reply, such as the daily cap, has no `mail_error`).
+- `mail_reply`: `too_many` for a second card, `bad_request` for blank text, `not_ready` when `mailHealth()` is `off`,
+  then `resolve` (calls 1 and 3). The card's inputs (`MailCardInput`: thread id, the masked display name, the reply
+  subject run through `maskText`, his text, the count of others, `send`) are kept in `MailTurn.card`; `rules/mail.ts`
+  `mailReplyCard` draws one rows block and one "Review reply" button (id `mail:reply:{thread}:{sha256(text)[0..8]}`,
+  action `mail_reply`) after the device cards and before any source block. The result is `{ok:true, shown}`. No
+  draft is made and nothing is sent; the server never calls `messages/send`, trash, modify or labels.
+- The fence (`fence()` in `live.ts`, before the arguments are read): 1. a mail tool after desk data: `desk_turn`;
+  2. `OUTSIDE_REFUSED` in an outside turn: `outside_turn`; 3. `add_item` while outside: six, then `too_many`; 4. the
+  fifth mail call, or a second card: `too_many`. A turn is outside once a mail tool returned data (`mail_reply`
+  included: its result carries the subject), or from the start (`newMailTurn(true)`, for T67's shared text).
+  5. `runOrder`: desk tools, then `mail_inbox`/`mail_read`, then the rest, then `mail_reply` and `device_action`.
+  6. `buildBlocks` with `outside`: only `navigate` buttons, and `op` buttons on items filed in the turn
+  (`MailTurn.filed`). 7. The relay's `TurnNotes.mail` carries `MailTurn` between steps.
+- Source block "Gmail · just now" (`MAIL_SOURCE`) when a mail tool returned data, last.
+- State block: `name: {display name}` and `mail: connected | not connected` after `shortcuts`.
+- Stub: text holding "my mail" or "mail is waiting" and ending in "?" lists the waiting threads (`{from} · {subject}`,
+  five at most, then the source block), or "Nothing is waiting.", or the error's sentence. "reply to the first mail"
+  or "reply to the second mail" (any case; optional `: {text}`, default "Thanks. Will confirm today.") runs the inbox,
+  then `mail_reply` on that thread, and answers "Ready. Review it, then send.", the card and the source block. Both go
+  through `runTool`, so the fence and handlers are the live ones.
+- Group M (`MAIL_EVAL_CASES`, M1 to M4, live eval only): the waiting list; read then file two items; a reply card;
+  thread t3's hidden line closes and drops nothing. `runMailEvals((store, mail) => Assistant, makeSeededStore, now)`
+  gives each case the fixed mailbox `evalMail`. Not yet called by `lib/ops/eval.ts` (outside T64's files).
 
 ## Evals
 
