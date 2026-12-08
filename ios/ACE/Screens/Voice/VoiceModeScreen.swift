@@ -80,7 +80,7 @@ private struct VoiceModeContent: View {
                 .accessibilityLabel("Level")
                 .accessibilityIdentifier("voice.meter")
             if !voice.shownButtons.isEmpty {
-                BlockButtonsView(buttons: voice.shownButtons, key: voice.buttonsKey)
+                BlockButtonsView(buttons: voice.shownButtons, key: voice.buttonsKey, message: voice.replyID)
                     .padding(.top, 24)
             }
             Spacer(minLength: 24)
