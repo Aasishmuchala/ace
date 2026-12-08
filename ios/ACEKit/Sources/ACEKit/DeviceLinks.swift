@@ -28,6 +28,11 @@ public enum DeviceLinks {
         URL(string: "mailto:?subject=\(encode(subject))&body=\(encode(body))")
     }
 
+    /// The Gmail app's composer: `googlegmail://co?` and exactly the query `mailto` builds (STAGE8 4.26).
+    public static func gmailCompose(subject: String, body: String) -> URL? {
+        URL(string: "googlegmail://co?subject=\(encode(subject))&body=\(encode(body))")
+    }
+
     /// nil for an empty (or whitespace-only) query.
     public static func maps(query: String) -> URL? {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }

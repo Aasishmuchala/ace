@@ -44,6 +44,19 @@ import Testing
         #expect(DeviceLinks.mailto(subject: "a&b", body: "x=1")?.absoluteString == "mailto:?subject=a%26b&body=x%3D1")
     }
 
+    @Test func gmailCompose() {
+        let url = DeviceLinks.gmailCompose(subject: "Render farm quote", body: "Hi Arun, can you send the quote?")
+        #expect(url?.absoluteString == "googlegmail://co?subject=Render%20farm%20quote&body=Hi%20Arun%2C%20can%20you%20send%20the%20quote%3F")
+    }
+    @Test func gmailComposeSharesItsQueryWithMailto() {
+        for (s, b) in [("Render farm quote", "Hi Arun"), ("a&b", "x=1\nline 2 caf\u{E9}")] {
+            let gmail = DeviceLinks.gmailCompose(subject: s, body: b)?.absoluteString
+            let mail = DeviceLinks.mailto(subject: s, body: b)?.absoluteString
+            #expect(gmail?.hasPrefix("googlegmail://co?") == true)
+            #expect(gmail?.dropFirst("googlegmail://co?".count) == mail?.dropFirst("mailto:?".count))
+        }
+    }
+
     @Test func maps() {
         #expect(DeviceLinks.maps(query: "Banyan Residences, Whitefield")?.absoluteString
                 == "https://maps.apple.com/?q=Banyan%20Residences%2C%20Whitefield")

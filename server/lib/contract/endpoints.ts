@@ -3,7 +3,7 @@ import { Day, Id, IsoTime, LIMIT_SENTENCES } from './primitives';
 import { OpCall } from './ops';
 import { DayItemSchema } from './errors';
 import { ItemShape } from './primitives';
-import { Message, State } from './shapes';
+import { MailId, Message, State } from './shapes';
 
 /* GET /api/health */
 export const HealthResponse = z.object({
@@ -14,6 +14,8 @@ export const HealthResponse = z.object({
   /** How the server reaches the data (4.13): `service` with the secret key, `session` as him without it.
    *  Optional until the health route sends it (T42). */
   access: z.enum(['memory', 'service', 'session']).optional(),
+  /** Mail (4.18): `drafts` when `ACE_MAIL_SEND=off`, `off` when draft and send answer `not_ready`. */
+  mail: z.enum(['ready', 'drafts', 'off']).optional(),
   version: z.string(),
   db_ms: z.number().optional(), // only with ?deep=1
 });
@@ -45,14 +47,25 @@ export type ActionResponse = z.infer<typeof ActionResponse>;
 /* POST /api/assistant */
 /** The names of his Shortcuts ACE may run (4.14, 4.15): at most 12, each 1 to 40 characters. */
 export const ShortcutNames = z.array(z.string().min(1).max(40)).max(12);
+/** Shared text: a WhatsApp chat or long text (4.24). */
+export const SharedText = z.object({
+  from: z.enum(['whatsapp', 'text']),
+  title: z.string().min(1).max(80),
+  text: z.string().min(1).max(12000),
+});
+export type SharedText = z.infer<typeof SharedText>;
+/** `"auth"` when a Gmail call in the turn was refused with `mail_auth` (4.20). */
+export const MailError = z.enum(['auth']);
 export const AssistantRequest = z.object({
   text: z.string().min(1).max(4000),
   shortcuts: ShortcutNames.optional(),
+  shared: SharedText.optional(),
 });
 export const AssistantResponse = z.object({
   user_message: Message,
   assistant_message: Message,
   state: State,
+  mail_error: MailError.nullable().optional(),
 });
 export type AssistantResponse = z.infer<typeof AssistantResponse>;
 
@@ -61,6 +74,7 @@ export const RelayModel = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/);
 export const RelayStartRequest = z.object({
   text: z.string().min(1).max(4000),
   shortcuts: ShortcutNames.optional(),
+  shared: SharedText.optional(),
   model: RelayModel.optional(),
 });
 export type RelayStartRequest = z.infer<typeof RelayStartRequest>;
@@ -94,6 +108,7 @@ export const RelayStep = z.discriminatedUnion('done', [
     assistant_message: Message,
     state: State,
     relay_error: RelayError.nullable(),
+    mail_error: MailError.nullable().optional(),
   }),
 ]);
 export type RelayStep = z.infer<typeof RelayStep>;
@@ -184,3 +199,42 @@ export const DevDeskResponse = z.object({
   mode: z.enum(['ok', 'late', 'key_off', 'busy', 'down']),
   calls: z.number().int().min(0),
 });
+
+/* Mail routes (4.21). The phone shows `to` and `others` and stores none of it. */
+const MailParty = z.string().min(1).max(320);
+export const MailDraftId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+/** `v1.{issued_ms}.{mac}`, `mac` the unpadded base64url of an HMAC-SHA256. */
+export const MailTicket = z.string().regex(/^v1\.\d{1,16}\.[A-Za-z0-9_-]{43}$/);
+
+/* POST /api/mail/thread */
+export const MailThreadRequest = z.object({ thread_id: MailId });
+export type MailThreadRequest = z.infer<typeof MailThreadRequest>;
+export const MailThreadResponse = z.object({
+  ok: z.literal(true),
+  basis: MailId,
+  to: MailParty,
+  others: z.array(MailParty).max(50),
+  subject: z.string(),
+});
+export type MailThreadResponse = z.infer<typeof MailThreadResponse>;
+
+/* POST /api/mail/draft */
+export const MailDraftRequest = z.object({
+  thread_id: MailId,
+  basis: MailId,
+  body: z.string().min(1).max(5000),
+  all: z.boolean(),
+});
+export type MailDraftRequest = z.infer<typeof MailDraftRequest>;
+export const MailDraftResponse = z.object({
+  ok: z.literal(true),
+  draft_id: MailDraftId,
+  ticket: MailTicket,
+});
+export type MailDraftResponse = z.infer<typeof MailDraftResponse>;
+
+/* POST /api/mail/send */
+export const MailSendRequest = z.object({ draft_id: MailDraftId, ticket: MailTicket });
+export type MailSendRequest = z.infer<typeof MailSendRequest>;
+export const MailSendResponse = z.object({ ok: z.literal(true) });
+export type MailSendResponse = z.infer<typeof MailSendResponse>;
