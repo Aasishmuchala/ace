@@ -12,9 +12,26 @@ SUPABASE_PUBLISHABLE_KEY = sb_publishable_FTFAmYv0TCCU3mD920YL7Q_7oIY9GvC
 // The owner's Local.xcconfig sets ACE_PUSH = YES once the paid team and the push key exist (needs DEVELOPMENT_TEAM).
 // Debug.xcconfig and Release.xcconfig set ACE_APS_ENVIRONMENT, which ACE.push.entitlements expands.
 ACE_PUSH = NO
-ACE_ENTITLEMENTS_NO = ACE/ACE.entitlements
-ACE_ENTITLEMENTS_YES = ACE/ACE.push.entitlements
-ACE_ENTITLEMENTS = $(ACE_ENTITLEMENTS_$(ACE_PUSH))
+
+// The App Group group.com.aasish.ace (T51): the widget's snapshot.json and Share to ACE's inbox.jsonl.
+// On by default. A free personal team that cannot sign it sets ACE_APP_GROUP = NO in Local.xcconfig: then the app
+// and both extensions carry no group, the widget shows "Open ACE" and Share to ACE says it is off.
+ACE_APP_GROUP = YES
+
+// The app's entitlements file, by ACE_PUSH and ACE_APP_GROUP.
+ACE_ENTITLEMENTS_NO_NO = ACE/ACE.entitlements
+ACE_ENTITLEMENTS_NO_YES = ACE/ACE.group.entitlements
+ACE_ENTITLEMENTS_YES_NO = ACE/ACE.push.entitlements
+ACE_ENTITLEMENTS_YES_YES = ACE/ACE.push.group.entitlements
+ACE_ENTITLEMENTS = $(ACE_ENTITLEMENTS_$(ACE_PUSH)_$(ACE_APP_GROUP))
+
+// The extensions' entitlements: the group, or none at all.
+ACE_WIDGETS_ENTITLEMENTS_YES = ACEWidgets/ACEWidgets.entitlements
+ACE_WIDGETS_ENTITLEMENTS_NO =
+ACE_WIDGETS_ENTITLEMENTS = $(ACE_WIDGETS_ENTITLEMENTS_$(ACE_APP_GROUP))
+ACE_SHARE_ENTITLEMENTS_YES = ACEShare/ACEShare.entitlements
+ACE_SHARE_ENTITLEMENTS_NO =
+ACE_SHARE_ENTITLEMENTS = $(ACE_SHARE_ENTITLEMENTS_$(ACE_APP_GROUP))
 
 // DEVELOPMENT_TEAM lives in the untracked Local.xcconfig (needed only to run on a real iPhone).
 #include? "Local.xcconfig"
