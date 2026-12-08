@@ -18,7 +18,10 @@ ios/
     Screens/<Name>/      one folder per screen (Brief, Thread, Today, People)
     Auth/ Settings/ Voice/ Calendar/   factory files later tasks replace
     Resources/Fonts/     Newsreader, Manrope, Inter (variable, OFL) with licences
-    Info.plist, ACE.entitlements (empty: no capabilities)
+    Intents/             AppHooks (snapshot, share inbox), Siri phrases (ACEShortcuts), AskACEIntent (shared)
+    Info.plist, ACE*.entitlements (four: push and App Group, picked by ACE_PUSH and ACE_APP_GROUP)
+  ACEWidgets/            widget extension: "Today's three" and the Control Center control "Talk to ACE"
+  ACEShare/              share extension: Share to ACE (writes inbox.jsonl in the App Group)
   ACEKit/                Swift package: models, ACEAPI, FixtureAPI, LiveAPI, ActionRunner (+ tests)
   ACEUITests/            UI tests (one file per screen task)
 ```
@@ -184,3 +187,23 @@ unchanged.
 ## Project generation
 
 XcodeGen 2.44.1 produces a project that Xcode 27.2 builds; the JSON-format fallback was not needed.
+
+## iPhone controls and the App Group (T51)
+
+Siri phrases ("Ask ACE", "Add to ACE", "Today in ACE", "Open Today in ACE") are App Intents in `ACE/Intents` and need
+no entitlement. The widget, the Control Center control and Share to ACE live in two extensions (`ACEWidgets`,
+`ACEShare`), embedded in the app. They share the App Group `group.com.aasish.ace`, which holds two files:
+`snapshot.json` (the widget's data, written by the app after each load, deleted on sign-out) and `inbox.jsonl`
+(shared text, filed by the app on its next load). No token, key or session is ever written there; the extensions
+make no network call and read no Keychain item.
+
+`ACE_APP_GROUP` (`YES` in `Config/Shared.xcconfig`) picks the entitlements: with `NO`, neither the app nor the
+extensions carry the group; the widget then shows "Open ACE" and Share to ACE says it is off. If your free team
+refuses the App Group when you put ACE on the iPhone, add this one line to `Config/Local.xcconfig`:
+
+```
+ACE_APP_GROUP = NO
+```
+
+Debug-only: `-ACEShareSeed <text>` adds one inbox entry at launch; the hidden elements `hooks.snapshot` and
+`hooks.inbox` show what the hooks wrote (`ControlsTests`).
