@@ -37,6 +37,9 @@ describe('maskText vectors (4.23)', () => {
   it.each(cases)('%j', (input, output) => {
     expect(maskText(input)).toBe(output);
   });
+  it.each(cases)('twice changes nothing more: %j', (input) => {
+    expect(maskText(maskText(input))).toBe(maskText(input));
+  });
 });
 
 describe('maskText edges', () => {
@@ -80,10 +83,10 @@ describe('maskText edges', () => {
     expect(maskText('on 8-12-2026 and 8.12.2026')).toBe('on 8-12-2026 and 8.12.2026');
     expect(maskText('98123456.5')).toBe('98123456.5');
   });
-  it('leaves a number touching a letter, a slash or a comma-digit', () => {
-    expect(maskText('A9812345678')).toBe('A9812345678');
-    expect(maskText('9812345678/12')).toBe('9812345678/12');
-    expect(maskText('12,9812345678')).toBe('12,9812345678');
+  it('leaves an 8 or 9 digit run touching a letter, a slash or a comma-digit', () => {
+    expect(maskText('A12345678')).toBe('A12345678');
+    expect(maskText('1234 5678/12')).toBe('1234 5678/12');
+    expect(maskText('12,1234 5678')).toBe('12,1234 5678');
   });
   it('masks every phone shape on one line', () => {
     expect(maskText('a 98450 00000, b +91 (98450) 00000, c 080 4123 4567')).toBe('a [number], b [number], c [number]');
@@ -103,6 +106,48 @@ describe('maskText edges', () => {
   it('is idempotent on its own output', () => {
     const s = 'Call 9812345678 or a@b.example at https://x.example OTP 482913';
     expect(maskText(maskText(s))).toBe(maskText(s));
+  });
+});
+
+const rev3: [string, string][] = [
+  ['Ph: 9812345678/9812345679', 'Ph: [number]/[number]'],
+  ['Call 9812345678,9812345679 today', 'Call [number],[number] today'],
+  ['+91 98123 45678,+91 98123 45679', '[number],[number]'],
+  ['WhatsApp9812345678 or 9812345678x', 'WhatsApp[number] or [number]x'],
+  ['At 10:30 9812345678 called', 'At 10:30 [number] called'],
+  ['9812345678 10:30', '[number] 10:30'],
+  ['12:9812345678', '12:[number]'],
+  ['On 08/12/2026 9812345678', 'On 08/12/2026 [number]'],
+  ['[08/12/26, 09:22:15] 98123 45678', '[08/12/26, 09:22:15] [number]'],
+  ['Total 1,25,00,000 9812345678', 'Total 1,25,00,000 [number]'],
+  ['Paid 12500000.50 on 2026-12-08 10:30', 'Paid 12500000.50 on 2026-12-08 10:30'],
+  ['Order AB1234567890', 'Order AB[number]'],
+  ['Desk 2345 6789/2 and seat 1234 5678A', 'Desk 2345 6789/2 and seat 1234 5678A'],
+  ['code:482913', 'code:[code]'],
+  ['G-482913 is your verification code', 'G-[code] is your verification code'],
+  ['WhatsApp code 482-913', 'WhatsApp code [code]'],
+  ['Your OTP is 482 913.', 'Your OTP is [code].'],
+  ['PIN 4821 sent at 10:30 on 08-12-2026, Rs 1,250.50', 'PIN [code] sent at 10:30 on 08-12-2026, Rs 1,250.50'],
+  ['Use code SAVE2026 by 2026-12-31', 'Use code SAVE2026 by 2026-12-31'],
+  ['(M)9812345678', '(M)[number]'],
+  ['please(8040466600', 'please[number]'],
+  ['Thursday6880840860', 'Thursday[number]'],
+  ['9812345678:9812345679', '[number]:[number]'],
+  ['2026-12-08 10:30 9812345678', '2026-12-08 10:30 [number]'],
+  ['98123.45678', '[number]'],
+  ['otp 2026-27', 'otp [code]-27'],
+  ['pin 482913.5', 'pin 482913.5'],
+  ['one time password: 4821', 'one time password: [code]'],
+  ['2026-12-08T10:30:00Z 9812345678', '2026-12-08T10:30:00Z [number]'],
+  ['4,80,000.50 9812345678', '4,80,000.50 [number]'],
+  ['8/12/26 1234 5678', '8/12/26 [number]'],
+];
+describe('maskText rule revision 3', () => {
+  it.each(rev3)('%j', (input, output) => {
+    expect(maskText(input)).toBe(output);
+  });
+  it.each(rev3)('twice changes nothing more: %j', (input) => {
+    expect(maskText(maskText(input))).toBe(maskText(input));
   });
 });
 
@@ -128,6 +173,11 @@ describe('maskText speed', () => {
       '9'.repeat(8000),
       'otp 1234 '.repeat(900),
       'a-'.repeat(50) + ' ',
+      '1'.repeat(8000),
+      '1,'.repeat(4000),
+      '1:'.repeat(4000),
+      '12:30 '.repeat(1300),
+      '1.2.'.repeat(2000),
     ];
     const t0 = performance.now();
     for (const s of shapes) maskText(s);
