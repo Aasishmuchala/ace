@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // OpenAI stand-in for the ChatGPT plan path (T39). Node 22, no dependencies, bound to 127.0.0.1.
 //
-//   PORT=4190 node scripts/openai-standin.mjs      (PORT=0 picks a free port; the first line says which)
+//   PORT=4391 node scripts/openai-standin.mjs      (PORT=0 picks a free port; the first line says which)
 //
 // It plays auth.openai.com (discovery, JWKS, authorize, token, revoke) and api.openai.com/v1 (models,
 // responses) with the shapes written down in docs/CHATGPT.md. Every token it makes is made up and opens
@@ -577,7 +577,7 @@ async function route(req, res) {
   }
 }
 
-const PORT = Number.parseInt(process.env.PORT ?? '4190', 10);
+const PORT = Number.parseInt(process.env.PORT ?? '4391', 10);
 const server = http.createServer((req, res) => {
   route(req, res).catch(() => {
     if (!res.headersSent) send(res, 500, { error: 'server_error' });

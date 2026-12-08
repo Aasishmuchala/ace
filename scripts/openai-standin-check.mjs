@@ -4,7 +4,7 @@
 //   node scripts/openai-standin-check.mjs
 //       starts the stand-in on a free port, walks sign-in, refresh, models, a two-step tool round and
 //       every mode; prints "standin: <n> checks pass" (exit 0) or the first failure (exit 1).
-//   node scripts/openai-standin-check.mjs --token http://127.0.0.1:4190
+//   node scripts/openai-standin-check.mjs --token http://127.0.0.1:4391
 //       walks the sign-in against a stand-in that is already running and prints one fresh access token
 //       and nothing else. These tokens are made up and open nothing real.
 
@@ -24,7 +24,7 @@ const rand = () => crypto.randomBytes(32).toString('base64url');
 
 /**
  * A small fetch on node:http. Node's fetch refuses the ports of the Fetch standard's "bad port" list,
- * and 4190 (the stand-in's default) is on it. Never follows redirects. `text()` rejects when the
+ * and 4190 (the stand-in's first default) is on it; the default is now 4391. Never follows redirects. `text()` rejects when the
  * connection drops before the body ends.
  */
 function fetch(url, o = {}) {
