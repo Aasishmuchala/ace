@@ -41,6 +41,11 @@ final class DevSessionStore: SessionStore {
 
     func signIn(email: String, password: String) async throws { isSignedIn = true }
 
+    func signUp(email: String, password: String) async throws -> SignUpOutcome {
+        isSignedIn = true
+        return .signedIn
+    }
+
     func signOut() async { isSignedIn = false }
 }
 
@@ -53,6 +58,8 @@ final class UnconfiguredSessionStore: SessionStore {
     func currentToken() async throws -> String { throw URLError(.userAuthenticationRequired) }
 
     func signIn(email: String, password: String) async throws { throw URLError(.cannotFindHost) }
+
+    func signUp(email: String, password: String) async throws -> SignUpOutcome { throw SignUpError.other }
 
     func signOut() async {}
 }

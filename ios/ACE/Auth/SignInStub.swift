@@ -12,17 +12,31 @@ import Observation
 ///   `GET api/connector/tokens` an empty list; anything else is 404.
 /// - `-ACEStubServer 401`: every request answers 401 `unauthorized`, one second after the call starts (so Brief
 ///   shows before the app returns to sign-in).
+/// - `-ACESignUpStub confirm|owned|instant` (sign-up; read here from the process arguments, not `LaunchOptions`):
+///   `confirm` answers `confirmEmail` and lets the signed-up pair sign in once `signin.confirmed` has been pressed
+///   (before that it fails like "Email not confirmed"); `owned` throws `alreadyOwned`; `instant` answers `signedIn`.
+///   Without it, every sign-up throws `other`.
 enum SignInStub {
     static let email = "stub@ace.invalid"
     static let password = "stub-pass-4127"
 
+    enum SignUpMode: String { case confirm, owned, instant }
+
     static var isOn: Bool { ProcessInfo.processInfo.arguments.contains("-ACESignInStub") }
 
     /// `-ACEStubServer 401`
-    static var answersUnauthorized: Bool {
+    static var answersUnauthorized: Bool { value("-ACEStubServer") == "401" }
+
+    /// `-ACESignUpStub confirm|owned|instant`
+    static var signUpMode: SignUpMode? { value("-ACESignUpStub").flatMap(SignUpMode.init(rawValue:)) }
+
+    /// Set when `signin.confirmed` is pressed, standing in for the tap on the mail's link (`confirm` mode).
+    @MainActor static var linkTapped = false
+
+    private static func value(_ flag: String) -> String? {
         let args = ProcessInfo.processInfo.arguments
-        guard let i = args.firstIndex(of: "-ACEStubServer"), i + 1 < args.count else { return false }
-        return args[i + 1] == "401"
+        guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+        return args[i + 1]
     }
 
     @MainActor
@@ -39,6 +53,10 @@ final class StubSessionStore: SessionStore {
     private(set) var isSignedIn = false
 
     struct WrongPair: Error {}
+    struct NotConfirmed: Error {}
+
+    /// The pair a `confirm` sign-up was made with, kept only for this run of the stub.
+    private var pending: (email: String, password: String)?
 
     func currentToken() async throws -> String {
         guard isSignedIn else { throw ACEAPIError(status: 401, code: "unauthorized", message: "Signed out.") }
@@ -49,8 +67,29 @@ final class StubSessionStore: SessionStore {
     func signIn(email: String, password: String) async throws {
         try? await Task.sleep(for: .milliseconds(400))
         let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let pending, address == pending.email, password == pending.password {
+            guard SignInStub.linkTapped else { throw NotConfirmed() }
+            isSignedIn = true
+            return
+        }
         guard address == SignInStub.email, password == SignInStub.password else { throw WrongPair() }
         isSignedIn = true
+    }
+
+    func signUp(email: String, password: String) async throws -> SignUpOutcome {
+        try? await Task.sleep(for: .milliseconds(400))
+        switch SignInStub.signUpMode {
+        case .confirm:
+            pending = (email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), password)
+            return .confirmEmail
+        case .owned:
+            throw SignUpError.alreadyOwned
+        case .instant:
+            isSignedIn = true
+            return .signedIn
+        case nil:
+            throw SignUpError.other
+        }
     }
 
     func signOut() async { isSignedIn = false }

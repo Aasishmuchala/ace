@@ -6,11 +6,13 @@ import Observation
 // factories and never need to edit App/.
 
 /// The signed-in session. `isSignedIn` is observed by `RootView`; `currentToken()` feeds `LiveAPI`'s bearer.
+/// `signUp` makes his one account (Decision 26); it throws only `SignUpError` (Auth/SignUp.swift).
 @MainActor
 protocol SessionStore: AnyObject, Observable, Sendable {
     var isSignedIn: Bool { get }
     func currentToken() async throws -> String
     func signIn(email: String, password: String) async throws
+    func signUp(email: String, password: String) async throws -> SignUpOutcome
     func signOut() async
 }
 
