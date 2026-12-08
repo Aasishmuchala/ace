@@ -142,12 +142,12 @@ describe('encodeSubject', () => {
   });
   it('folds a Hindi subject (vector)', () => {
     expect(encodeSubject('Re: साइट की तस्वीरें और चालान — गुरुवार तक भेजें')).toBe(
-      '=?UTF-8?B?UmU6IOCkuOCkvuCkh+CknyDgpJXgpYAg4KSk4KS44KWN4KS14KWA4KSw?=\r\n =?UTF-8?B?4KWH4KSCIOCklOCksCDgpJrgpL7gpLLgpL7gpKgg4oCUIOCkl+ClgQ==?=\r\n =?UTF-8?B?4KSw4KWB4KS14KS+4KSwIOCkpOCklSDgpK3gpYfgpJzgpYfgpII=?=',
+      '=?UTF-8?B?UmU6IOCkuOCkvuCkh+CknyDgpJXgpYAg4KSk4KS44KWN4KS14KWA?=\r\n =?UTF-8?B?4KSw4KWH4KSCIOCklOCksCDgpJrgpL7gpLLgpL7gpKgg4oCUIA==?=\r\n =?UTF-8?B?4KSX4KWB4KSw4KWB4KS14KS+4KSwIOCkpOCklSDgpK3gpYfgpJw=?=\r\n =?UTF-8?B?4KWH4KSC?=',
     );
   });
   it('folds twelve emoji (vector)', () => {
     expect(encodeSubject(`Re: ${'🙂'.repeat(12)}`)).toBe(
-      '=?UTF-8?B?UmU6IPCfmYLwn5mC8J+ZgvCfmYLwn5mC8J+ZgvCfmYLwn5mC8J+Zgg==?=\r\n =?UTF-8?B?8J+ZgvCfmYLwn5mC?=',
+      '=?UTF-8?B?UmU6IPCfmYLwn5mC8J+ZgvCfmYLwn5mC8J+ZgvCfmYLwn5mC?=\r\n =?UTF-8?B?8J+ZgvCfmYLwn5mC8J+Zgg==?=',
     );
   });
   it.each([
@@ -155,19 +155,19 @@ describe('encodeSubject', () => {
     ['emoji', '🙂'.repeat(200)],
     ['latin accents', 'café crème '.repeat(20)],
     ['cjk', '日本語'.repeat(70)],
-  ])('a 200 character %s subject gives no line over 78, whole characters, and reads back', (_n, s) => {
+  ])('a 200 character %s subject gives no line over 76, whole characters, and reads back', (_n, s) => {
     const subject = Array.from(s).slice(0, 200).join('');
     const out = encodeSubject(subject);
     const lines = out.split('\r\n ');
     expect(lines.length).toBeGreaterThan(1);
     for (const l of lines) {
-      expect(l.length).toBeLessThanOrEqual(68);
+      expect(l.length).toBeLessThanOrEqual(64);
       expect(l).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/]+={0,2}\?=$/);
       const bytes = Buffer.from(l.slice(10, -2), 'base64');
-      expect(bytes.length).toBeLessThanOrEqual(42);
+      expect(bytes.length).toBeLessThanOrEqual(39);
       expect(new TextDecoder('utf-8', { fatal: true }).decode(bytes)).not.toBe('');
     }
-    expect(`Subject: ${lines[0]}`.length).toBeLessThanOrEqual(78);
+    expect(`Subject: ${lines[0]}`.length).toBeLessThanOrEqual(76);
     expect(decodeHeader(out.replace(/\r\n /g, ' '))).toBe(subject);
   });
 });

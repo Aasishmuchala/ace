@@ -419,12 +419,16 @@ New error codes. A mail problem is never 401 (401 means his ACE session ended).
 | `mail_auth` | 409 | "Gmail is disconnected. Connect it again in Settings." |
 | `mail_scope` | 409 | "Gmail did not allow this. Connect it again and allow both boxes." |
 | `mail_api_off` | 409 | "The Gmail API is off in your Google project. Turn it on, then try again." |
+| `mail_blocked` | 409 | "Your Google Workspace admin has turned off Gmail for apps. Ask them to allow ACE." |
 | `mail_busy` | 429 | "Gmail is busy. Try again in a minute." |
 | `mail_unreachable` | 502 | "Gmail did not answer. Try again." |
 | `mail_gone` | 409 | "That draft is gone. If it was sent, it is in Sent in Gmail." |
 | `mail_moved` | 409 | "That thread has a new message. Open the reply again." |
 | `mail_no_recipient` | 409 | "That mail has no one to reply to." |
+| `mail_cannot_reply` | 409 | "That mail cannot be answered from ACE. Open it in Gmail." |
 | `mail_send_off` | 409 | "Sending from ACE is off. The draft is in Gmail." |
+
+`mail_blocked` and `mail_cannot_reply` were added in plan revision 4 (T59b puts them in the contract). Neither asks him to connect again: the first is his company admin's to lift, the second is about one mail.
 
 Also used: `not_found` 404 "That mail is no longer there."; `bad_request` 400 "That send is not valid." and "That send ran out of time. Open the reply again."; `not_ready` 503 "This part is not set up yet." (draft or send on a Supabase server with no `ACE_TURN_SECRET`).
 
@@ -438,7 +442,7 @@ Also used: `not_found` 404 "That mail is no longer there."; `bad_request` 400 "T
 
 1. `GET G/gmail/v1/users/me/profile` (his own address, to leave it out of recipients).
 2. `GET G/gmail/v1/users/me/threads?q=…&maxResults=10`
-3. `GET G/gmail/v1/users/me/threads/{id}?format=metadata` with `metadataHeaders` From, To, Cc, Reply-To, Subject, Message-ID, References.
+3. `GET G/gmail/v1/users/me/threads/{id}?format=metadata` with `metadataHeaders` From, To, Cc, Reply-To, Subject, Date, Message-ID, In-Reply-To, References.
 4. `GET G/gmail/v1/users/me/messages/{id}?format=full`
 5. `POST G/gmail/v1/users/me/drafts` with `{"message":{"threadId","raw"}}`
 6. `POST G/gmail/v1/users/me/drafts/send` with `{"id"}`
@@ -448,12 +452,15 @@ Rules: `redirect: 'manual'` (a redirect is `mail_unreachable`); 4 seconds per ca
 | Gmail answers | Becomes |
 |---|---|
 | 401 | `mail_auth` |
-| 403 with reason `accessNotConfigured` or status `SERVICE_DISABLED` | `mail_api_off` |
-| 429, or 403 with reason `rateLimitExceeded`, `userRateLimitExceeded` or `dailyLimitExceeded` | `mail_busy` |
-| any other 403 | `mail_scope` |
+| 403 where some `error.errors[].reason` is `accessNotConfigured`, or some `error.details[].reason` is `SERVICE_DISABLED`, or `error.status` is `SERVICE_DISABLED` | `mail_api_off` |
+| 403 where some `error.errors[].reason` is `domainPolicy` | `mail_blocked` |
+| 429, or 403 where some `error.errors[].reason` is `rateLimitExceeded`, `userRateLimitExceeded` or `dailyLimitExceeded` | `mail_busy` |
+| any other 403 (a missing permission is one of these) | `mail_scope` |
 | 404 | `not_found` (a thread or message), `mail_gone` (sending a draft) |
 | an answer over 2 MB on a read | tool error `mail_too_big` |
 | anything else, a timeout, a redirect | `mail_unreachable` |
+
+The 403 rows are tried in the order written. A body that is not JSON is judged by its status alone. An answer of call 2 with no `threads` field is an empty list. Call 3 may come without `snippet` or `internalDate` (Google's pages promise only ids, labels and headers for `format=metadata`); 4.20 says what is used then.
 
 ### 4.20 Reading: tools 12 and 13
 
@@ -462,12 +469,12 @@ Both strict, on both providers, with no optional argument (totals: 14 tools, 18 
 **`mail_inbox {query: string, 0 to 80}`**
 - Empty query (or one with no usable word) is the waiting list: `in:inbox is:unread newer_than:14d -category:promotions -category:social -category:forums -category:updates`.
 - Otherwise: `newer_than:90d` followed by the words. Words: split the query at every character that is not a letter or digit, lower-case, keep those of 2 to 30 characters, at most 6. So the model cannot write a Gmail operator.
-- Result: `{threads: [{id, from, subject, snippet, when, unread, messages}], more}`, at most 10, newest first. `from`: display name of the sender of the last message that is not his; "You" when every message is his. `subject`: the last message's subject, masked, at most 120, "(no subject)" when empty. `snippet`: Gmail's snippet of the last message with HTML entities decoded, masked, at most 160. `when`: in Indian time, "Today · HH:MM", "Yesterday", else `weekdayDayMonth` ("Fri 4 Dec"). `messages`: how many in the thread. `more`: Gmail returned a next page.
+- Result: `{threads: [{id, from, subject, snippet, when, unread, messages}], more}`, at most 10, newest first. `from`: display name of the sender of the last message that is not his; "You" when every message is his. `subject`: the last message's subject, masked, at most 120, "(no subject)" when empty. `snippet`: Gmail's snippet of the last message with HTML entities decoded, masked, at most 160; an empty string when Gmail sends none. `when`: in Indian time, "Today · HH:MM", "Yesterday", else `weekdayDayMonth` ("Fri 4 Dec"); taken from the message's `internalDate`, else from its `Date` header, else an empty string. `messages`: how many in the thread. `more`: Gmail returned a next page.
 
 **`mail_read {thread_id}`** (`^[0-9a-f]{8,32}$`)
 - Result: `{id, subject, others, messages: [{from, when, text, attachments}]}`: the last 3 messages that are not drafts, oldest first. `text`: the body cleaned (4.23), masked, at most 1500 each and 4000 in all (the oldest is cut first). `attachments`: the count of parts with a file name. `others`: how many more people a reply-to-all would reach.
 
-Display name: the name part of the first mailbox in the header, quotes removed, encoded words decoded, masked, at most 40 characters. Empty, or nothing but `[email]`: "No name". No address reaches a tool result.
+Display name: the name part of the first mailbox in the header, quotes removed, encoded words decoded, masked, at most 40 characters. Empty, or nothing but `[email]`: "No name". No address reaches a tool result. Thread, message and draft ids are never passed through `maskText`: a Gmail id can be all digits, and a masked id could not be sent back.
 
 Tool errors (returned to the model as an error result): the codes of 4.18 that apply, `mail_too_big`, `bad_request`, and the fence codes of 4.22. When a mail tool returned data in the turn, the reply ends with a source block "Gmail · just now".
 
@@ -483,17 +490,23 @@ The answer of `POST /api/assistant`, and a finished relay step, gain `mail_error
 - one `buttons` block with one button: label "Review reply", style `primary`, icon null, id `mail:reply:{thread_id}:{h}` where `h` is the first 8 hex characters of the SHA-256 of `text` (UTF-8);
 - action `{type:"mail_reply", thread_id, to_name (1 to 40), subject (1 to 200), body (the text), others (0 to 50), send: boolean}`. `send` is false when `ACE_MAIL_SEND=off`.
 
-Tool result `{ok:true, shown}` (the rows as "Label: value" joined by "; "). Errors: `not_found`, `mail_no_recipient`, `too_many` (a second card in the turn), `not_ready` (health `mail` is `off`), the Gmail codes, the fence codes. The card is placed after the model's blocks and before any source block. `Action` gains the `mail_reply` member; it holds no address.
+Tool result `{ok:true, shown}` (the rows as "Label: value" joined by "; "). Errors: `not_found`, `mail_no_recipient`, `mail_cannot_reply`, `too_many` (a second card in the turn), `not_ready` (health `mail` is `off`), the Gmail codes, the fence codes. The card is placed after the model's blocks and before any source block. `Action` gains the `mail_reply` member; it holds no address.
 
 **Who a reply goes to.** M is the last message of the thread that is not a draft.
 - M is his own (label `SENT`): To is M's To.
 - Otherwise: To is M's Reply-To, else M's From.
 - With "all": Cc is M's To and Cc, minus his own address (from call 1, case ignored) and minus the To.
 - Subject: M's subject, with "Re: " in front unless it already starts with "Re:" (case ignored).
-- `In-Reply-To`: M's Message-ID. `References`: M's References followed by M's Message-ID, the last 10 ids at most.
+- `In-Reply-To`: M's Message-ID. `References`: M's References; when M has none, M's In-Reply-To if it holds exactly one id; then M's Message-ID; the last 10 ids at most (RFC 5322, 3.6.4).
+- M has no Message-ID: nothing can be threaded, so no card and no draft are made. The tool, `mail/thread` and `mail/draft` answer `mail_cannot_reply`.
 - An address is used only if it matches a strict address pattern and holds no control character; no usable To gives `mail_no_recipient`.
 
-**The mail that is built** (CRLF line ends, in this order): `To` (bare addresses, comma separated), `Cc` (only when there is one), `Subject` (RFC 2047 B-encoded words when not plain ASCII), `In-Reply-To`, `References`, `MIME-Version: 1.0`, `Content-Type: text/plain; charset="UTF-8"`, `Content-Transfer-Encoding: base64`, an empty line, the body in base64 in lines of 76. Body: his text with every line end made CRLF, nothing added. No `From` and no `Date` (Gmail sets them). `raw` is the whole mail in base64url.
+**The mail that is built** (CRLF line ends, in this order): `To` (bare addresses), `Cc` (only when there is one), `Subject`, `In-Reply-To`, `References`, `MIME-Version: 1.0`, `Content-Type: text/plain; charset="UTF-8"`, `Content-Transfer-Encoding: base64`, an empty line, the body in base64 in lines of 76. Body: his text with every line end made CRLF, nothing added. No `From` and no `Date` (Gmail sets them). `raw` is the whole mail in base64url.
+
+How each header line is written (plan revision 4; the pinned values below do not change):
+- `Subject`: plain printable ASCII stays on one line as it is. Otherwise the UTF-8 subject is split on whole characters into words of at most 39 bytes, each written `=?UTF-8?B?…?=`, joined by CRLF SPACE. (39 bytes give 52 base64 characters and a word of 64; with `Subject: ` the first line is 73, inside RFC 2047's 76 for a line that holds an encoded word.)
+- `To` and `Cc`: addresses joined by `, `; when the header line would be longer than 78 characters they are joined by `,` CRLF SPACE instead.
+- `References`: ids joined by one space; when the line would be longer than 78 characters they are joined by CRLF SPACE instead.
 
 **Routes** (app session only; a connector key gets 401; no header gives 409 `mail_not_connected`):
 
@@ -505,7 +518,7 @@ Tool result `{ok:true, shown}` (the rows as "Label: value" joined by "; "). Erro
 
 - `to` and `others` are for his eyes in the sheet: "Name <address>" or the bare address, each at most 320 characters, `others` at most 50 (a thread with more than 50 others answers `others` with the first 50 and a reply-to-all reaches only those). `basis` is M's Gmail message id. The phone shows them and stores none of it.
 - `draft` works out the recipients again from the thread; it takes none from the phone. If the thread's last message is no longer `basis`: 409 `mail_moved`, and no draft is made.
-- `ticket` is `v1.{issued_ms}.{mac}`, `mac` = base64url of HMAC-SHA256 under the turn secret (`ACE_TURN_SECRET`; the built-in dev secret with the memory store) over `mail-send\n{user id}\n{draft_id}\n{issued_ms}`. `send` refuses a bad ticket ("That send is not valid.") and one older than 10 minutes ("That send ran out of time. Open the reply again."). So ACE sends only drafts it made itself, for him, minutes ago.
+- `ticket` is `v1.{issued_ms}.{mac}` and matches the contract's `MailTicket`, `^v1\.\d{1,16}\.[A-Za-z0-9_-]{43}$`; `mac` = base64url, with no padding, of HMAC-SHA256 under the turn secret (`ACE_TURN_SECRET`; the built-in dev secret with the memory store) over `mail-send\n{user id}\n{draft_id}\n{issued_ms}`. `send` refuses a bad ticket ("That send is not valid.") and one older than 10 minutes ("That send ran out of time. Open the reply again."). So ACE sends only drafts it made itself, for him, minutes ago.
 - `send` with `ACE_MAIL_SEND=off`: 409 `mail_send_off`, before any Gmail call.
 - A draft that is already sent gives 409 `mail_gone`. The phone may repeat `send` with the same `draft_id` and `ticket` after a lost answer; it can never send twice.
 
@@ -615,7 +628,7 @@ Vectors (input → output; "same" means unchanged):
 
 ### 4.25 Fixtures and the Google stand-in
 
-`contract/fixtures/mail/` holds what Gmail would return (T58 builds it). His address there is `owner@example.com`; the test clock is `2026-12-08T04:30:00Z` (10:00 in India). Each message's `snippet` is its own new text (no quoted part) with every run of white space made one space.
+`contract/fixtures/mail/` holds what Gmail would return (T58 builds it). His address there is `owner@example.com`; the test clock is `2026-12-08T04:30:00Z` (10:00 in India). Each message's `snippet` is its own new text (no quoted part) with every run of white space made one space. As built: text bodies carry CRLF line ends, as real mail does; a thread's first message has the thread's id and t2's second message is `19b0c1d2e3f40012`; `expected.json` holds the results listed below under `pinned` and further ones under `derived`.
 
 | Thread | Content |
 |---|---|
@@ -630,18 +643,37 @@ What the tools must return for them at the test clock:
 - `mail_read` t2: `others: 2`; message 1 from "You", when "Sat 5 Dec", text holding `Our GSTIN is [tax id].`; message 2 from "No name", text exactly `Hello,\nPayment is scheduled for 12 Dec. Track it at [link]\nRegards,\nAccounts`.
 - Reply to t2 with "all": To `accounts@banyan.example`, Cc `priya@banyan.example, finance@banyan.example`, References `<t2-m1@example.com> <t2-m2@banyan.example>`. Reply to t4: To `ravi@vendor.example`, `to_name` "Ravi Kumar".
 
-The stand-in (`scripts/google-standin.mjs`, port 4392 by default, `PORT=0` picks a free one and prints it) is specified in T58.
+**The stand-in as built** (`scripts/google-standin.mjs`). This list was written from its code in plan revision 4; where it and the T58 block differ, this list is right.
+
+- Start: `PORT=<n> node scripts/google-standin.mjs` (4392 by default; `PORT=0` picks a free port). Its first line is `google-standin: listening on http://127.0.0.1:<port>`. The mail clock is `STANDIN_NOW` (default `2026-12-08T04:30:00Z`); token lifetimes use the real clock. It calls nothing and prints no token.
+- Sign-in routes:
+  - `GET /o/oauth2/v2/auth`. Each of `client_id`, `redirect_uri`, `response_type=code`, `scope`, `state`, `code_challenge` (43 characters) and `code_challenge_method=S256` must be there exactly once; the scope must be the four of 4.26, in any order; other parameters are ignored. It answers 302 to the redirect with `state`, `code` and `scope` in the query.
+  - `POST /token`, form-encoded; a `client_secret` is refused. Codes are single-use and PKCE is checked. The answer holds `access_token` (`ya29.standin.<n>.<random>`), `expires_in` 3599, `scope`, `token_type`, an RS256 `id_token` (`email` `owner@example.com`) and, on an exchange only, `refresh_token` (`1//standin.<n>.<random>`).
+  - `POST /revoke`: the token in the form body (one in the address also works but counts in `token_in_url`); always 200 `{}`; it ends the whole sign-in.
+  - `GET /oauth2/v3/certs`: the key that signs the ID token.
+  - The granted `scope` is a sorted set, and `email` appears in it as `https://www.googleapis.com/auth/userinfo.email`.
+- Gmail routes: the six calls of 4.19 under `/gmail/v1/users/me/`. Reads need `gmail.readonly` (the profile takes either scope); a draft and its send need `gmail.compose`. Checked in this order: a dead token 401; mode `apioff` 403; mode `busy` 429; a missing scope 403 `insufficientPermissions`. Error bodies are those of `docs/GMAIL.md`, "Gmail calls".
+  - `threads` takes exactly two shapes of `q`: the waiting list of 4.20, or `newer_than:90d` followed by 1 to 6 words of 2 to 30 letters or digits with one space before each. Anything else is 400. `maxResults` 1 to 500. The waiting list is the threads whose last message is at most 14 days old, that hold an unread inbox message, and whose last message is in none of the four categories. A search is the threads at most 90 days old in which every word is found whole in a subject, a sender or a text part. Newest first. No match: no `threads` field.
+  - `threads/{id}` and `messages/{id}` take `format` `full`, `metadata` (only the headers named in `metadataHeaders`; `snippet` and `internalDate` are sent) or `minimal`.
+  - `drafts`: `raw` must decode to a mail with `To` (holding an address), `Subject`, `In-Reply-To` and `References` (ids of the form `<…@…>` with one space between them; folded lines are joined first), and `threadId` must be a known thread (else 404). The draft id is `r-<digits>`.
+  - `drafts/send` takes `{"id"}` and nothing more (a `message` beside it is refused with 400). It sends once; a second send of the same id answers 404. The sent reply then sits in the thread as his own message.
+- Traps: `POST …/messages/send`, any DELETE, and any path holding `trash`, `modify`, `batchDelete`, `batchModify`, `import` or `insert` answer 403. Each counts in `forbidden_calls`; `messages/send` counts in `direct_sends` as well.
+- Twelve modes (`POST /__mode {"mode"}`): `ok`; `empty` (no threads; every thread and message is 404); `expired` (access tokens issued before the mode was set answer 401; one from a later refresh works); `revoked` (every Gmail call 401; a refresh answers 400 `invalid_grant`); `denied` (the redirect carries `error=access_denied` and `state`); `partial` (the grant lacks `gmail.compose`); `busy` (429); `down` (503, before any other check); `slow` (every Gmail call does its work, then answers after 6 seconds); `slowsend` (only `drafts/send` does that); `apioff`; `page` (authorize answers a page with one link "Continue").
+- `GET /__log`: `authorize`; `token` (exchanges); `refresh`; `revoke`; `lists` (calls to `threads`); `gets` (calls to the profile, to a thread or to a message); `drafts` (calls to `drafts`); `sends` (calls to `drafts/send`, whatever they answered); `sent` (mails that really went out); `direct_sends`; `forbidden_calls`; `bad_requests`; `token_in_url`; `last_draft` (`thread_id`, and `to`, `cc` or null, `subject`, `in_reply_to`, `references` as the header values that were sent, and `body_sha256` of the decoded body).
+  - "One mail went out" is `sent: 1`, never `sends: 1`.
+  - `bad_requests` also counts a refused sign-in request, a refused exchange or refresh (so it grows in mode `revoked`), a draft for an unknown thread, and a call to an unknown Gmail path.
+- `POST /__reset` clears everything, the tokens it issued included. Fetch a token after a reset, not before.
+- `node scripts/google-standin-check.mjs --token http://127.0.0.1:<port>` prints one fresh access token and nothing else; it signs in with the client id of 4.26's vector.
+- It has no mode for a company admin's block (`domainPolicy`) and no thread without a Message-ID; tests that need those make the answer themselves (T63).
 
 ### 4.26 On the phone (no HTTP of ACE's own)
 
-- **Google sign-in.** Client id from the build setting `GOOGLE_CLIENT_ID` (Info.plist key `ACEGoogleClientID`). It must match `^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$`; the callback scheme is `com.googleusercontent.apps.{the part before .apps}` and the redirect is that scheme plus `:/oauth2redirect`. Vector: `123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com` gives `com.googleusercontent.apps.123456789012-abcdefghijklmnopqrstuvwxyz012345`. Scopes, in this order: `openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose`. PKCE S256 (RFC 7636 vector: verifier `dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk`, challenge `E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM`). The granted `scope` must hold both Gmail scopes; if not, the token is revoked at once and nothing is kept.
+- **Google sign-in.** Client id from the build setting `GOOGLE_CLIENT_ID` (Info.plist key `ACEGoogleClientID`). It must match `^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$`; the callback scheme is `com.googleusercontent.apps.{the part before .apps}` and the redirect is that scheme plus `:/oauth2redirect`. Vector: `123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com` gives `com.googleusercontent.apps.123456789012-abcdefghijklmnopqrstuvwxyz012345`. Scopes, in this order: `openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose`. PKCE S256 (RFC 7636 vector: verifier `dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk`, challenge `E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM`). The authorize link carries nine parameters in this order: `client_id`, `redirect_uri`, `response_type=code`, `scope`, `state`, `code_challenge`, `code_challenge_method=S256`, `access_type=offline`, `prompt=consent` (the last two are harmless for an installed client; `prompt=consent` shows the two boxes again on a reconnect). The callback must have the client's scheme and the path `/oauth2redirect`; `code`, `state` and `error` are each read from the query and, when absent there, from the fragment; `state` is compared before anything else is trusted. The granted `scope` is read as a set and only the two Gmail scopes are looked for (`email` may come back as `https://www.googleapis.com/auth/userinfo.email`; `openid` and `email` are never checked). If one of the two is missing, the token is revoked at once and nothing is kept. The token's lifetime is read from `expires_in`, never assumed.
 - **Where the Google token goes.** The refresh token: Keychain service `com.aasish.ace.google`, this device only, never synced. The access token: memory, and the header of 4.18 on the six routes of ACE's own server address. The phone talks to Google's two sign-in hosts and to no Gmail address. The account's email shown in Settings comes from the sign-in answer and is never sent to ACE's server.
-- **Refresh.** Before each of the six requests, when under 5 minutes of the token remain; and once after the server reports the token refused (`mail_error: "auth"` in an assistant answer, or the code `mail_auth` from a mail route). A refresh refused with `invalid_grant` deletes the credential (state: disconnected). The phone never repeats a relay post (STAGE7 note 1) and never repeats a draft or a send by itself.
+- **Refresh.** Before each of the six requests, when under 5 minutes of the token remain; and once after the server reports the token refused (`mail_error: "auth"` in an assistant answer, or the code `mail_auth` from a mail route). A refresh refused with `invalid_grant` deletes the credential (state: disconnected). The phone never repeats a relay post (STAGE7 note 1) and never repeats a draft or a send by itself. Only `mail_auth` leads to a refresh or to a prompt to connect again. `mail_blocked`, `mail_scope`, `mail_api_off` and `mail_cannot_reply` are shown as the server's sentence and change nothing else: the sign-in is kept and Settings still shows the account.
 - **Settings**, section "Gmail", placed after ChatGPT (order: name, ChatGPT, Gmail, calendar, shortcuts, connector, desk, account). Ids under `settings.mail.`: `connect` ("Connect Gmail"), `account` (the address), `disconnect` ("Disconnect"), `note`. Note under the title: "ACE reads the mail that waits on you and writes replies. Nothing is sent until you tap Send." Sentences: "Gmail is not set up in this build."; "Sign-in was cancelled."; "Gmail signed in, but a box was left unticked. Try again and allow both."; "That did not work. Try again."
-- **Reply sheet.** Ids under `mail.reply.`: `sheet`, `to`, `others`, `all` ("Also to the {n} others", off by default, shown only when n is above 0), `subject`, `body`, `send` ("Send"), `draft` ("Save as draft"), `open` ("Open Gmail"), `close`, `note`. Sentences: "Sent."; "Saved in Gmail drafts."; "Not sure it went. Check Sent in Gmail before trying again."; and the sentences of 4.18. After the first tap on Send or Save the text is locked. Once a draft id is known, "Try again" repeats the send with that same draft id and ticket and never makes a second draft. Only when the draft call itself failed does "Try again" repeat the draft call (at worst one stray draft stays in Gmail; nothing is sent twice). A reply that was sent is remembered by its button id (UserDefaults `ace.mail.sent`, the last 200); that card shows "Sent." and its button is off.
+- **Reply sheet.** Ids under `mail.reply.`: `sheet`, `to`, `others`, `all` ("Also to the {n} others", off by default, shown only when n is above 0), `subject`, `body`, `send` ("Send"), `draft` ("Save as draft"), `open` ("Open Gmail"), `close`, `note`. Sentences: "Sent."; "Saved in Gmail drafts."; "Not sure it went. Check Sent in Gmail before trying again."; and the sentences of 4.18. After the first tap on Send or Save the text is locked. Once a draft id is known, "Try again" repeats the send with that same draft id and ticket and never makes a second draft. Only when the draft call itself failed does "Try again" repeat the draft call (at worst one stray draft stays in Gmail; nothing is sent twice). A reply that was sent is remembered by its button id (UserDefaults `ace.mail.sent`, the last 200); that card shows "Sent." and its button is off. `mail_blocked` and `mail_cannot_reply` end the sheet's work: the sentence and "Done", with no "Try again"; `mail_cannot_reply` also shows `open`.
 - **Voice.** A `mail_reply` button is never triggered by voice.
 - **Share to ACE.** Sentences: "Let ACE read it" (button), "ACE reads the last {n} messages and files what needs you. Numbers, emails and links are hidden from the assistant.", "Saved. ACE reads it the next time you open it.", "ACE could not read that file." The turn's text is "Read this chat and file what needs me." (`from: "whatsapp"`) or "Read this and file what needs me." (`from: "text"`).
 - **Mail card** (4.16 amended): composer when it can send; else the Gmail link `googlegmail://co?` followed by the same query `DeviceLinks.mailto` builds; else `mailto:`; else "Mail is not set up on this iPhone."
 - **Debug-only launch arguments** (each name is 16 bytes or longer, so `strings` on a Release binary is a real check): `-ACEGoogleBaseURL <url>` (both Google sign-in hosts become the stand-in), `-ACEGoogleClientID <id>`, `-ACEMailAccessToken <token>` (lends this token with no sign-in), `-ACEDeviceGmailApp` (the fake device says the composer cannot send and the Gmail link opened), `-ACEShareChatSeed <title>|<text>` (appends one chat to the inbox at launch).
-
----

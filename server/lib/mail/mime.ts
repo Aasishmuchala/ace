@@ -15,14 +15,15 @@ export function replySubject(s: string): string {
 }
 
 /**
- * Plain printable ASCII stays on one line. Otherwise B-encoded words of at most 42 bytes (so the first line with
- * "Subject: " stays inside 78 characters), split between characters, joined by CRLF SPACE (a folded header).
+ * Plain printable ASCII stays on one line. Otherwise B-encoded words of at most 39 bytes (so the first line with
+ * "Subject: " is 73 characters, inside RFC 2047's 76 for a line that holds an encoded word), split between
+ * characters, joined by CRLF SPACE (a folded header).
  */
 export function encodeSubject(s: string): string {
   if (/^[\x20-\x7e]*$/.test(s)) return s;
   const words: string[] = [];
   let cur: number[] = [];
-  const MAX_BYTES = 42; // 56 base64 characters + 12 of "=?UTF-8?B?" and "?=" = 68
+  const MAX_BYTES = 39; // 52 base64 characters + 12 of "=?UTF-8?B?" and "?=" = 64
   const push = () => {
     if (cur.length) words.push(`=?UTF-8?B?${Buffer.from(cur).toString('base64')}?=`);
     cur = [];
