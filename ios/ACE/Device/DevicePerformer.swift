@@ -166,6 +166,11 @@ final class DevicePerformer {
         if system.canSendMail, await system.composeMail(subject: subject, body: body) {
             return DeviceOutcome(done: true)
         }
+        // No account for Apple Mail: the Gmail app if it takes the link, then `mailto`, then the sentence (4.26).
+        // No link-support probe: `open` answers false when no app takes the link.
+        if let gmail = DeviceLinks.gmailCompose(subject: subject, body: body), await system.open(gmail) {
+            return DeviceOutcome(done: true)
+        }
         return await open(DeviceLinks.mailto(subject: subject, body: body), failure: Sentence.mailOff)
     }
 

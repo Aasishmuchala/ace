@@ -127,6 +127,23 @@ final class DeviceTests: XCTestCase {
         }
     }
 
+    /// Apple Mail has no account (the fake composer cannot send) and the Gmail app takes the link: the recorder holds
+    /// the Gmail compose with the same subject and body, and no sentence is drawn (contract 4.26).
+    func testMailOpensGmailAppWhenComposerCannotSend() {
+        let app = launch(["-ACEDeviceFake", "-ACEDeviceGmailApp"])
+        tap(app, kind: "mail")
+        assertLast(app, "gmail|Render farm quote|Hi Arun, can you send the quote by Thursday?")
+        XCTAssertFalse(note(app, kind: "mail").exists, "an opened Gmail app drew a note")
+    }
+
+    /// Nothing opens (no composer, no Gmail app, no mailto): the sentence, and nothing recorded.
+    func testMailSaysNotSetUpWhenNothingOpens() {
+        let app = launch(["-ACEDeviceFake", "-ACEDeviceGmailApp", "-ACEDeviceDeny"])
+        tap(app, kind: "mail")
+        assertNote(app, kind: "mail", "Mail is not set up on this iPhone.")
+        XCTAssertFalse(element(app, "device.last").exists, "a refused mail was recorded")
+    }
+
     /// The Shortcut in his list runs with its input and comes back through `ace://x/shortcut/ok`; the sentence goes
     /// under its card. A Shortcut not in his list does not run.
     func testShortcutRunsOnlyFromHisList() {
