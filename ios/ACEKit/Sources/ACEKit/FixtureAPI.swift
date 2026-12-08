@@ -3,7 +3,11 @@ import Foundation
 /// Serves the bundled contract fixtures with no network. Keeps its own copy of the state and applies
 /// `complete`, `reopen` and `decide` to it, the way the server would for those three fields:
 /// the Today row's `done`, `progress_label`, `all_done`, `can_day_change`, the Brief count and the decided row.
-/// `send` appends the user message and an assistant message with one text block "Filed.".
+/// `send` appends the user message and an assistant message with one text block "Filed."; with shared text the user
+/// message is stored the way the server stores it, `{text}\n[Shared: {title}, {n} lines]` (4.24, unmasked here).
+/// Mail (4.21): `mailThread` answers thread t1's values of the mail fixtures for any thread, `mailDraft` the draft
+/// `r-fixture-1` with a ticket of the right form, and `mailSend` succeeds; `mail_thread`, `mail_draft` and
+/// `mail_send` in `failing` make them fail.
 /// The desk: `deskConnect` runs `DeskConnectCode.parse` and, when it passes, draws the connected card (`desk`, from
 /// `state.desk.json`); `deskDisconnect` and `dismiss_desk_prompt` remove the card; `desk_skip` and `desk_accept`
 /// remove that suggestion. Every other op returns the state unchanged.
@@ -92,11 +96,12 @@ public actor FixtureAPI: ACEAPI {
         return ActionResponse(ok: true, result: OpResult(), state: current)
     }
 
-    public func send(text: String, shortcuts: [String]) async throws -> AssistantResponse {
+    public func send(text: String, shortcuts: [String], shared: SharedText?) async throws -> AssistantResponse {
         try await pause()
         if failing.contains("send") { throw Self.failure }
+        let stored = shared.map { Self.storedText(text, shared: $0) } ?? text
         let user = Message(id: nextID("user"), role: .user, origin: "chat", createdAt: nextTimestamp(),
-                           blocks: [.text(text)])
+                           blocks: [.text(stored)])
         thread.append(user)
         let reply = Message(id: nextID("assistant"), role: .assistant, origin: "chat", createdAt: nextTimestamp(),
                             blocks: [.text("Filed.")])
@@ -183,7 +188,36 @@ public actor FixtureAPI: ACEAPI {
         return current
     }
 
+    public func mailThread(threadID: String) async throws -> MailThread {
+        try await pause()
+        if failing.contains("mail_thread") { throw Self.failure }
+        return Self.mailThreadT1
+    }
+
+    public func mailDraft(threadID: String, basis: String, body: String, all: Bool) async throws -> MailDraft {
+        try await pause()
+        if failing.contains("mail_draft") { throw Self.failure }
+        return MailDraft(draftID: "r-fixture-1", ticket: Self.mailTicket)
+    }
+
+    public func mailSend(draftID: String, ticket: String) async throws {
+        try await pause()
+        if failing.contains("mail_send") { throw Self.failure }
+    }
+
     // MARK: Helpers
+
+    /// Thread t1 of the mail fixtures (contract 4.25), as `POST /api/mail/thread` answers it.
+    public static let mailThreadT1 = MailThread(basis: "19b0c1d2e3f40001", to: "Arun Mehta <arun@renderfarm.example>",
+                                                others: [], subject: "Re: Render farm quote")
+    /// A ticket in the contract's form (`v1.{issued_ms}.{43 base64url}`); the fixture checks nothing.
+    static let mailTicket = "v1.1765168200000." + String(repeating: "A", count: 43)
+
+    /// The user message the server stores for a turn with shared text: his words, then one line naming it.
+    static func storedText(_ text: String, shared: SharedText) -> String {
+        let lines = shared.text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline).count
+        return "\(text)\n[Shared: \(shared.title), \(lines) lines]"
+    }
 
     private static func connectedInfo(keyPrefix: String) -> DeskInfo {
         let now = ACEJSON.timestamp(Date())

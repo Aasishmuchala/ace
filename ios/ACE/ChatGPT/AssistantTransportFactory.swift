@@ -20,17 +20,18 @@ struct SwitchingAssistantTransport: AssistantTransport {
     let relay: any RelayServer
     let account: ChatGPTAccount
 
-    func send(text: String, shortcuts: [String]) async throws -> AssistantReply {
+    func send(text: String, shortcuts: [String], shared: SharedText?) async throws -> AssistantReply {
         let plan: (session: ChatGPTSession, transport: OpenAITransport, model: String?)? = await MainActor.run {
             guard account.usesChatGPT else { return nil }
             return (account.session, OpenAITransport(config: account.config, http: account.http), account.model)
         }
-        guard let plan else { return try await server.send(text: text, shortcuts: shortcuts) }
+        guard let plan else { return try await server.send(text: text, shortcuts: shortcuts, shared: shared) }
 
         let client = RelayClient(server: relay, transport: plan.transport,
                                  tokens: ChatGPTSendTokens(session: plan.session))
         do {
-            let (response, relayError) = try await client.send(text: text, shortcuts: shortcuts, model: plan.model)
+            let (response, relayError) = try await client.send(text: text, shortcuts: shortcuts, model: plan.model,
+                                                               shared: shared)
             await account.turnEnded(relayError: relayError)
             return AssistantReply(response: response, relayError: relayError)
         } catch RelayError.notConnected {
@@ -39,7 +40,7 @@ struct SwitchingAssistantTransport: AssistantTransport {
             // again.
             await account.refreshStatus()
             if await account.isConnected { throw ACEAPIError.network("Could not reach ChatGPT.") }
-            return try await server.send(text: text, shortcuts: shortcuts)
+            return try await server.send(text: text, shortcuts: shortcuts, shared: shared)
         } catch {
             await account.refreshStatus()
             throw error

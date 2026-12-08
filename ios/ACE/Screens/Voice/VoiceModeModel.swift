@@ -212,7 +212,7 @@ final class VoiceModeModel {
                 }
             case .op, .navigate:
                 self.feed(ok ? .replyReady(speech: Self.doneSpeech, buttons: []) : .replyFailed)
-            case .openURL:
+            case .openURL, .mailReply:
                 self.feed(.replyFailed)
             }
         }

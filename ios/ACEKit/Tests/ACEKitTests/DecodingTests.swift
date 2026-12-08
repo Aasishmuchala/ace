@@ -9,9 +9,7 @@ struct DecodingTests {
         let names = try Fixtures.allJSONNames()
         #expect(names.count >= 4)
         let decoder = ACEJSON.decoder()
-        // `messages.mail.json` carries a `mail_reply` button. ACEKit learns that action in T65, which removes this skip.
-        let waitsForT65: Set<String> = ["messages.mail.json"]
-        for name in names where !waitsForT65.contains(name) {
+        for name in names {
             let data = try Fixtures.data(name)
             if name.hasPrefix("state.") {
                 _ = try decoder.decode(ACEState.self, from: data)
@@ -185,5 +183,67 @@ struct DecodingTests {
         let again = try ACEJSON.decoder().decode([Message].self, from: ACEJSON.encoder().encode(m))
         #expect(again == m)
     }
-}
 
+    @Test("the mail thread decodes, and its last card is a mail reply with thread t1's values")
+    func mailThread() throws {
+        let m = try ACEJSON.decoder().decode([Message].self, from: Fixtures.data("messages.mail.json"))
+        #expect(m.count == 6)
+        guard case .buttons(let buttons) = m[5].blocks[2] else { Issue.record("expected buttons"); return }
+        #expect(buttons.count == 1)
+        #expect(buttons[0].id == "mail:reply:19b0c1d2e3f40001:c1a3d819")
+        #expect(buttons[0].label == "Review reply")
+        #expect(buttons[0].action == .mailReply(MailReplyAction(
+            threadID: "19b0c1d2e3f40001", toName: "Arun Mehta", subject: "Re: Render farm quote",
+            body: "Thanks Arun. Confirmed for 40 nodes.\nWill sign today.", others: 0, send: true)))
+        #expect(buttons[0].action.allowsVoice == false)
+    }
+
+    @Test("the mail thread round-trips through encode and decode")
+    func mailRoundTrip() throws {
+        let m = try ACEJSON.decoder().decode([Message].self, from: Fixtures.data("messages.mail.json"))
+        let again = try ACEJSON.decoder().decode([Message].self, from: ACEJSON.encoder().encode(m))
+        #expect(again == m)
+    }
+
+    @Test("a mail reply action encodes as the contract's shape, with no extra key")
+    func mailReplyEncodes() throws {
+        let action = ACEAction.mailReply(MailReplyAction(threadID: "19b0c1d2e3f40002", toName: "No name",
+                                                         subject: "Re: Invoice", body: "Ok.", others: 2,
+                                                         send: false))
+        let text = String(decoding: try ACEJSON.encoder().encode(action), as: UTF8.self)
+        #expect(text == #"{"body":"Ok.","others":2,"send":false,"subject":"Re: Invoice","thread_id":"19b0c1d2e3f40002","to_name":"No name","type":"mail_reply"}"#)
+    }
+
+    @Test("a mail reply action with a field missing or of the wrong type fails decoding")
+    func mailReplyStrict() {
+        let bad = [
+            #"{"type":"mail_reply","to_name":"A","subject":"S","body":"B","others":0,"send":true}"#,
+            #"{"type":"mail_reply","thread_id":"19b0c1d2e3f40001","subject":"S","body":"B","others":0,"send":true}"#,
+            #"{"type":"mail_reply","thread_id":"19b0c1d2e3f40001","to_name":"A","subject":"S","body":"B","send":true}"#,
+            #"{"type":"mail_reply","thread_id":"19b0c1d2e3f40001","to_name":"A","subject":"S","body":"B","others":0}"#,
+            #"{"type":"mail_reply","thread_id":"19b0c1d2e3f40001","to_name":"A","subject":"S","body":"B","others":"0","send":true}"#,
+        ]
+        for json in bad {
+            #expect(throws: (any Error).self, "\(json)") {
+                try ACEJSON.decoder().decode(ACEAction.self, from: Data(json.utf8))
+            }
+        }
+    }
+
+    @Test("an assistant answer carries mail_error when it is there, and nil when it is null or absent")
+    func mailErrorField() throws {
+        let messages = try JSONSerialization.jsonObject(with: Fixtures.data("messages.design.json")) as! [Any]
+        let state = try JSONSerialization.jsonObject(with: Fixtures.data("state.design.json"))
+        func decode(_ extra: [String: Any]) throws -> AssistantResponse {
+            var body: [String: Any] = ["user_message": messages[0], "assistant_message": messages[1], "state": state]
+            body.merge(extra) { $1 }
+            return try ACEJSON.decoder().decode(AssistantResponse.self,
+                                                from: JSONSerialization.data(withJSONObject: body))
+        }
+        #expect(try decode(["mail_error": "auth"]).mailError == "auth")
+        #expect(try decode(["mail_error": "auth"]).mailTokenRefused)
+        #expect(try decode(["mail_error": NSNull()]).mailError == nil)
+        #expect(try decode([:]).mailError == nil)
+        #expect(try decode([:]).mailTokenRefused == false)
+    }
+}

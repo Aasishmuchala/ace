@@ -62,7 +62,7 @@ struct FixtureAPITests {
     @Test("send appends the user message and Filed.")
     func send() async throws {
         let api = try makeAPI()
-        let reply = try await api.send(text: "Call the bank", shortcuts: [])
+        let reply = try await api.send(text: "Call the bank", shortcuts: [], shared: nil)
         #expect(reply.userMessage.text == "Call the bank")
         #expect(reply.userMessage.role == .user)
         #expect(reply.assistantMessage.blocks == [.text("Filed.")])
@@ -114,7 +114,54 @@ struct FixtureAPITests {
     @Test("send accepts a list of shortcut names and still answers Filed.")
     func sendWithShortcuts() async throws {
         let api = try makeAPI()
-        let reply = try await api.send(text: "Run focus", shortcuts: ["Focus: Deep Work"])
+        let reply = try await api.send(text: "Run focus", shortcuts: ["Focus: Deep Work"], shared: nil)
+        #expect(reply.assistantMessage.blocks == [.text("Filed.")])
+    }
+
+    // MARK: Mail and shared text
+
+    @Test("the mail fixture loads its thread with the reply card")
+    func mailFixture() async throws {
+        let api = try FixtureAPI.load(name: "mail", from: Fixtures.directory)
+        let page = try await api.messages(before: nil, limit: 30)
+        #expect(page.messages.map(\.id) == ["mail-u1", "mail-a1", "mail-u2", "mail-a2", "mail-u3", "mail-a3"])
+    }
+
+    @Test("mailThread answers thread t1's recipient, others and subject")
+    func mailThread() async throws {
+        let thread = try await makeAPI().mailThread(threadID: "19b0c1d2e3f40001")
+        #expect(thread == MailThread(basis: "19b0c1d2e3f40001", to: "Arun Mehta <arun@renderfarm.example>",
+                                     others: [], subject: "Re: Render farm quote"))
+    }
+
+    @Test("mailDraft answers r-fixture-1 with a ticket of the contract's form, and mailSend succeeds")
+    func mailDraftAndSend() async throws {
+        let api = try makeAPI()
+        let draft = try await api.mailDraft(threadID: "19b0c1d2e3f40001", basis: "19b0c1d2e3f40001", body: "Ok.",
+                                            all: false)
+        #expect(draft.draftID == "r-fixture-1")
+        #expect(draft.ticket.wholeMatch(of: /v1\.\d{1,16}\.[A-Za-z0-9_-]{43}/) != nil)
+        try await api.mailSend(draftID: draft.draftID, ticket: draft.ticket)
+    }
+
+    @Test("mail_thread, mail_draft and mail_send in failing make each call fail")
+    func mailFailing() async throws {
+        let api = try makeAPI(failing: ["mail_thread", "mail_draft", "mail_send"])
+        await #expect(throws: ACEAPIError.self) { _ = try await api.mailThread(threadID: "19b0c1d2e3f40001") }
+        await #expect(throws: ACEAPIError.self) {
+            _ = try await api.mailDraft(threadID: "19b0c1d2e3f40001", basis: "19b0c1d2e3f40001", body: "x", all: true)
+        }
+        await #expect(throws: ACEAPIError.self) { try await api.mailSend(draftID: "r-fixture-1", ticket: "t") }
+    }
+
+    @Test("send with shared text stores his words and one line naming it, never the shared text")
+    func sendShared() async throws {
+        let api = try makeAPI()
+        let shared = SharedText(from: .whatsapp, title: "Ravi Kumar",
+                                text: "8 Dec 09:15 Ravi Kumar: Approve the slab?\n8 Dec 09:22 Ravi Kumar: Invoice open")
+        let reply = try await api.send(text: "Read this chat and file what needs me.", shortcuts: [], shared: shared)
+        #expect(reply.userMessage.text == "Read this chat and file what needs me.\n[Shared: Ravi Kumar, 2 lines]")
+        #expect(reply.userMessage.text?.contains("slab") == false)
         #expect(reply.assistantMessage.blocks == [.text("Filed.")])
     }
 }

@@ -3,9 +3,9 @@ import SwiftUI
 import UIKit
 
 /// Settings: one quiet list on the ground colour, no design file. Each section is a small tracked label over its
-/// rows, sections divided by a hairline. Order: name, ChatGPT, Calendar, Shortcuts, Connector, Sthyra Desk, Sign out,
-/// version. A new section goes in `body` in its place. ChatGPT and Shortcuts draw their own hairline above them, so
-/// an empty one leaves no double line.
+/// rows, sections divided by a hairline. Order: name, ChatGPT, Gmail, Calendar, Shortcuts, Connector, Sthyra Desk,
+/// Sign out, version. A new section goes in `body` in its place. ChatGPT, Gmail and Shortcuts draw their own hairline
+/// above them, so an empty one leaves no double line.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
@@ -16,6 +16,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     NameSection()
                     ChatGPTSettingsSection()
+                    MailSettingsSection()
                     SettingsSectionDivider()
                     CalendarSection()
                     ShortcutsSettingsSection()

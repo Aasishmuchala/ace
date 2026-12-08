@@ -105,17 +105,22 @@ public struct AssistantResponse: Sendable, Hashable, Codable {
     public var userMessage: Message
     public var assistantMessage: Message
     public var state: ACEState
+    /// `mail_error` (contract 4.20): `"auth"` when a Gmail call in the turn was refused with `mail_auth`; nil when
+    /// absent or null.
+    public var mailError: String?
 
-    public init(userMessage: Message, assistantMessage: Message, state: ACEState) {
+    public init(userMessage: Message, assistantMessage: Message, state: ACEState, mailError: String? = nil) {
         self.userMessage = userMessage
         self.assistantMessage = assistantMessage
         self.state = state
+        self.mailError = mailError
     }
 
     enum CodingKeys: String, CodingKey {
         case state
         case userMessage = "user_message"
         case assistantMessage = "assistant_message"
+        case mailError = "mail_error"
     }
 }
 

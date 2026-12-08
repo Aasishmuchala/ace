@@ -4,7 +4,7 @@ import Observation
 import UIKit
 
 /// The one app model. Holds what the server last said, the screen shown, and the thread.
-/// Screens read it with `@Environment(AppModel.self)` and act only through `run`, `send` and `navigate`.
+/// Screens read it with `@Environment(AppModel.self)` and act only through `run`, `send`, `sendShared` and `navigate`.
 @MainActor
 @Observable
 final class AppModel {
@@ -46,6 +46,10 @@ final class AppModel {
     var screen: ScreenName
     /// The settings sheet, opened by the header wordmark.
     var isSettingsPresented = false
+    /// The reply sheet's action while it is open (a "Review reply" card was tapped; contract 4.21).
+    private(set) var mailReply: MailReplyAction?
+    /// The id of the button that opened the reply sheet (`mail:reply:{thread_id}:{h}`), for `MailSentStore`.
+    private(set) var mailReplyButtonID: String?
     /// Voice mode, full screen over the shell (`ace://voice`).
     var isVoicePresented = false
 
@@ -100,7 +104,9 @@ final class AppModel {
             }
             api = fixture
         } else {
-            api = LiveAPI(baseURL: options.baseURL ?? AppConfig.baseURL, now: options.now) {
+            // The lent Gmail token is asked for only on the six paths that carry it (LiveAPI.mailTokenPaths).
+            api = LiveAPI(baseURL: options.baseURL ?? AppConfig.baseURL, now: options.now,
+                          mailToken: { @MainActor in await MailSession.shared.accessToken() }) {
                 try await session.currentToken()
             }
         }
@@ -207,7 +213,8 @@ final class AppModel {
 
     /// Runs a server button: an op (ticks and decisions show at once and revert on failure), a reply (sent as his
     /// next message, Thread opens), a navigation, a WhatsApp link (then its follow-up op), or a device action (its
-    /// outcome sentence goes to `deviceNotes`, then its follow-up op when it was done).
+    /// outcome sentence goes to `deviceNotes`, then its follow-up op when it was done), or a mail reply (opens the
+    /// reply sheet; nothing is called, and a card already sent opens nothing).
     /// Returns true when it went through.
     @discardableResult
     func run(_ button: ACEButton) async -> Bool {
@@ -224,6 +231,11 @@ final class AppModel {
             return false
         case .device(let action, _):
             if case .shortcut = action { lastShortcutButtonID = button.id }
+        case .mailReply(let action):
+            guard !MailSentStore.isSent(button.id) else { return false }
+            mailReplyButtonID = button.id
+            mailReply = action
+            return true
         case .op, .openURL:
             break
         }
@@ -248,7 +260,7 @@ final class AppModel {
                 deviceNotes[button.id] = outcome.note
                 if let response { apply(response.state, request: ticket) }
                 return outcome.done
-            case .reply, .navigate:
+            case .reply, .navigate, .mailReply:
                 break
             }
             return true
@@ -319,14 +331,34 @@ final class AppModel {
         return await deliver(message)
     }
 
-    private func deliver(_ local: Message) async -> Bool {
+    /// Sends one turn with text he shared from another app (contract 4.24), through the current transport, and shows
+    /// it in Thread like any message. The shared text itself is never kept here: on failure the bubble is removed and
+    /// false comes back, so the caller (Share to ACE's hand-over) can keep the entry for later. No retry line.
+    @discardableResult
+    func sendShared(_ shared: SharedText, text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, shared.isValid else { return false }
+        let local = Message(id: "local-\(UUID().uuidString)", role: .user, origin: "chat",
+                            createdAt: ACEJSON.timestamp(Date()), blocks: [.text(trimmed)])
+        messages.append(local)
+        let ok = await deliver(local, shared: shared)
+        if !ok {
+            failedMessageIDs.remove(local.id)
+            messages.removeAll { $0.id == local.id }
+        }
+        return ok
+    }
+
+    private func deliver(_ local: Message, shared: SharedText? = nil) async -> Bool {
         pendingMessageIDs.insert(local.id)
         defer { pendingMessageIDs.remove(local.id) }
         let ticket = nextRequest()
         do {
-            let sent = try await transport.send(text: local.text ?? "", shortcuts: ShortcutsStore.names())
+            let sent = try await transport.send(text: local.text ?? "", shortcuts: ShortcutsStore.names(),
+                                                shared: shared)
             lastRelayError = sent.relayError
             let reply = sent.response
+            if reply.mailTokenRefused { await MailSession.shared.rejected() }
             if let i = messages.firstIndex(where: { $0.id == local.id }) {
                 messages[i] = reply.userMessage
                 messages.insert(reply.assistantMessage, at: i + 1)
@@ -340,6 +372,23 @@ final class AppModel {
             await handle(error)
             return false
         }
+    }
+
+    // MARK: Mail
+
+    /// Closes the reply sheet.
+    func closeMailReply() {
+        mailReply = nil
+        mailReplyButtonID = nil
+    }
+
+    /// The reply sheet passes every error of a mail route (`mail/thread`, `mail/draft`, `mail/send`) here. Only
+    /// `mail_auth` (Gmail refused the lent token) tells the session; every other code, `mail_blocked`, `mail_scope`,
+    /// `mail_api_off`, `mail_cannot_reply` and codes the app does not know included, changes nothing here and is
+    /// shown by the sheet as the server's sentence (`ACEAPIError.message`).
+    func mailRouteFailed(_ error: any Error) async {
+        guard let apiError = error as? ACEAPIError, apiError.isMailAuth else { return }
+        await MailSession.shared.rejected()
     }
 
     // MARK: Navigation

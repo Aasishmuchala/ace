@@ -13,6 +13,11 @@ SUPABASE_PUBLISHABLE_KEY = sb_publishable_FTFAmYv0TCCU3mD920YL7Q_7oIY9GvC
 // Debug.xcconfig and Release.xcconfig set ACE_APS_ENVIRONMENT, which ACE.push.entitlements expands.
 ACE_PUSH = NO
 
+// Gmail (STAGE8 4.26): the iOS OAuth client id from his Google project, `<digits>-<id>.apps.googleusercontent.com`.
+// Public, not a secret; empty until he makes the client (T74). Empty means Settings says "Gmail is not set up in this
+// build." and the app never signs in to Google.
+GOOGLE_CLIENT_ID =
+
 // The App Group group.com.aasish.ace (T51): the widget's snapshot.json and Share to ACE's inbox.jsonl.
 // On by default. A free personal team that cannot sign it sets ACE_APP_GROUP = NO in Local.xcconfig: then the app
 // and both extensions carry no group, the widget shows "Open ACE" and Share to ACE says it is off.
