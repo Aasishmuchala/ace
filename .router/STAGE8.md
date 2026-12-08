@@ -654,3 +654,13 @@ A builder's `PLAN PATCH:` line that the orchestrator accepts is recorded here wi
 ### 2026-12-08, during planning (his scope answer, passed on by the coordinator)
 
 1. Asked whether ACE should read his Gmail or only open Gmail with a draft, he answered "read and reply as well". Changed before the first version of this plan was written: reading by the assistant is settled (Decisions 28, 32, 33); the reply card no longer only saves a draft: the sheet has Send and "Save as draft" (Decision 31, 4.21, T63, T69); the permission set grew from read-only to read plus compose (Decision 30); the standing rule was reworded from "never sends" to "never sends by itself" (section 2, "Changes from what he was told"), and that rewording is Open question 1 because it reached this plan through an agent, not from him directly.
+
+### 2026-12-08, his go-ahead
+
+2. Shown the one-screen summary and the three open questions with their defaults, he answered "Yes, build it". So: Open question 1, Send from inside ACE on his tap, stands as planned (Decision 31). Open question 2, the mailbox is taken to be his company Gmail; it only changes his own steps in section 7. Open question 3, no WhatsApp Business route for now; T75 is not started.
+
+---
+
+## Build log (orchestrator)
+
+Wave 1 started 2026-12-08: T58 (opus), T59, T60, T61, T62 (sonnet), each in its own worktree, no simulator.
