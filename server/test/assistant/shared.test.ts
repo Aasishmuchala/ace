@@ -250,7 +250,9 @@ describe('shared text on the Claude path', () => {
     await t.assistant.reply(U, ASK, NOW, { shared: RAVI });
     await t.assistant.reply(U, 'Thanks', new Date(NOW.getTime() + 60_000));
     const sent = JSON.stringify(t.requests[1]!.messages);
-    expect(sent).toContain('[Shared: Ravi Kumar, 2 lines]');
+    // Replayed without its title: the title is other people's text and the line stands under his words.
+    expect(sent).toContain('[Shared text, 2 lines]');
+    expect(sent).not.toContain('[Shared: Ravi Kumar');
     expect(sent).not.toContain('slab pour');
     expect(sent).not.toContain('<shared');
   });
