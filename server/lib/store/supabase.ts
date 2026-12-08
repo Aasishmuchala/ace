@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { DeskDigest } from '../contract/desk';
+import { ApiError, NotReadyError, sessionClient } from '../http';
 import { DEFAULT_SETTINGS } from './memory';
 import {
   ConstraintError,
@@ -23,9 +24,16 @@ import {
 } from './types';
 
 /*
- * The Supabase store: the `Store` interface over the tables of 4.2 (supabase/migrations).
- * Runs on the server only, with the secret key, which bypasses row-level security. That is why
- * every query below filters on `user_id` itself (the one exception is findConnectorTokenByHash).
+ * The Supabase store: the `Store` interface over the tables of 4.2 (supabase/migrations). Runs on the server
+ * only, in one of two accesses (Decision 27):
+ *
+ * - service: the secret key is set. One client per process with that key, which bypasses row-level security.
+ *   That is why every query below filters on `user_id` itself (the one exception is findConnectorTokenByHash).
+ * - session: no secret key. Each request reaches the database as the signed-in user: a client made from the
+ *   publishable key that carries his own access token, made once per request (`sessionClient` in http.ts).
+ *   Row-level security is then the lock; the explicit `user_id` filters stay. The server-only tables and the
+ *   read across users have no session: they throw `NotReadyError`, except the two desk reads the state builder
+ *   makes, which answer "no connection" and an empty list.
  */
 
 type Db = SupabaseClient;
@@ -35,7 +43,12 @@ interface DbError {
   message?: string;
 }
 
-const g = globalThis as unknown as { __aceSupabaseClient?: Db };
+/** `service` when `SUPABASE_SECRET_KEY` is set and not empty, else `session` (Decision 27). */
+export function accessMode(): 'service' | 'session' {
+  return (process.env.SUPABASE_SECRET_KEY ?? '').trim() !== '' ? 'service' : 'session';
+}
+
+const g = globalThis as unknown as { __aceSupabaseClient?: Db; __acePublishableClient?: Db };
 
 /** One client per process, made on first use so importing this module never needs the environment. */
 export function getSupabaseClient(): Db {
@@ -45,6 +58,30 @@ export function getSupabaseClient(): Db {
   if (!url || !key) throw new Error('supabase client: the server is not configured');
   g.__aceSupabaseClient = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
   return g.__aceSupabaseClient;
+}
+
+/** URL and publishable key for session access; either missing means this server is not set up. */
+function publicConfig(): { url: string; key: string } {
+  const url = process.env.SUPABASE_URL ?? '';
+  const key = process.env.SUPABASE_PUBLISHABLE_KEY ?? '';
+  if (url === '' || key === '') throw new NotReadyError();
+  return { url, key };
+}
+
+const NO_SESSION_STORAGE = { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } as const;
+
+/** Session access: one client per process with the publishable key alone, for `auth.getUser` (it holds no session). */
+export function getPublishableClient(): Db {
+  if (g.__acePublishableClient) return g.__acePublishableClient;
+  const { url, key } = publicConfig();
+  g.__acePublishableClient = createClient(url, key, { auth: NO_SESSION_STORAGE });
+  return g.__acePublishableClient;
+}
+
+/** Session access: a client that reaches the database as the owner of `token` (role `authenticated`), nothing stronger. */
+export function makeSessionClient(token: string): Db {
+  const { url, key } = publicConfig();
+  return createClient(url, key, { auth: NO_SESSION_STORAGE, global: { headers: { Authorization: `Bearer ${token}` } } });
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -69,6 +106,22 @@ export function dbError(method: string, error: DbError): StoreError {
     return new ConstraintError(`store.${method}: ${code}${name ? ` ${name}` : ''}`, method, code);
   }
   return new StoreError(`store.${method}: database error ${code}`, method, code);
+}
+
+/** PostgREST's codes for a token it does not take: invalid or expired (301), claims not valid (303). */
+const REFUSED_TOKEN = new Set(['PGRST301', 'PGRST303']);
+
+/**
+ * The error a failed database answer becomes. Service access: exactly `dbError`. Session access: an answer that
+ * says the token is expired or invalid (`PGRST301`, `PGRST303`, HTTP 401) is `unauthorized`, so the app signs
+ * in again; never the database's message.
+ */
+export function storeFailure(method: string, res: { error: DbError | null; status?: number }, access = accessMode()): Error {
+  const error = res.error ?? {};
+  if (access === 'session' && (res.status === 401 || REFUSED_TOKEN.has(error.code ?? ''))) {
+    return new ApiError('unauthorized', 'Sign in again.');
+  }
+  return dbError(method, error);
 }
 
 /** The constraint name a 23505 names, or null for any other error. */
@@ -193,12 +246,28 @@ const SETTINGS_KEYS = [
 /** `%`, `_` and `\` are wildcards in ilike; the name is matched literally. */
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-export function createSupabaseStore(): Store {
-  const db = (): Db => getSupabaseClient();
+/** What a test may replace: how a session client is made from a token (default `makeSessionClient`). */
+export interface SupabaseStoreOptions {
+  sessionClient?: (token: string) => Db;
+}
+
+export function createSupabaseStore(opts: SupabaseStoreOptions = {}): Store {
+  const makeSession = opts.sessionClient ?? makeSessionClient;
+  /** Service: the process's client. Session: this request's client; no verified token in the request is `NotReadyError`. */
+  const db = (): Db => {
+    if (accessMode() === 'service') return getSupabaseClient();
+    const client = sessionClient(makeSession);
+    if (client === null) throw new NotReadyError();
+    return client;
+  };
+  /** A server-only table, or a read across users: there is no session for it. */
+  const serviceOnly = (): void => {
+    if (accessMode() === 'session') throw new NotReadyError();
+  };
 
   /** Throws the mapped error, or returns the data. */
-  function ok<T>(method: string, res: { data: T; error: DbError | null }): T {
-    if (res.error) throw dbError(method, res.error);
+  function ok<T>(method: string, res: { data: T; error: DbError | null; status?: number }): T {
+    if (res.error) throw storeFailure(method, res);
     return res.data;
   }
 
@@ -218,6 +287,7 @@ export function createSupabaseStore(): Store {
       return toSettings(ok('patchSettings', res) as Row);
     },
     async listUserIds() {
+      serviceOnly();
       const res = await db().from('settings').select('user_id').order('user_id', { ascending: true });
       return (ok('listUserIds', res) as Row[]).map((r) => r.user_id as string);
     },
@@ -307,7 +377,7 @@ export function createSupabaseStore(): Store {
         const res = await q.select('id');
         if (res.error) {
           if (uniqueName(res.error) === 'items_user_day_slot_key') continue; // taken, try the next
-          throw dbError('claimSlot', res.error);
+          throw storeFailure('claimSlot', res);
         }
         if ((res.data as Row[]).length === 1) return slot;
         // no row matched the guard: the item changed under us
@@ -338,7 +408,7 @@ export function createSupabaseStore(): Store {
       const res = await db().from('messages').insert(messageValues(userId, msg));
       if (res.error) {
         if (uniqueName(res.error) === 'messages_user_origin_day_key') return false;
-        throw dbError('insertDailyMessage', res.error);
+        throw storeFailure('insertDailyMessage', res);
       }
       return true;
     },
@@ -347,7 +417,7 @@ export function createSupabaseStore(): Store {
       uid(userId, 'countMessages');
       const res = await db().from('messages').select('id', { count: 'exact', head: true }).eq('user_id', userId)
         .eq('role', opts.role).eq('origin', opts.origin).gte('created_at', opts.from).lt('created_at', opts.to);
-      if (res.error) throw dbError('countMessages', res.error);
+      if (res.error) throw storeFailure('countMessages', res);
       return res.count ?? 0;
     },
 
@@ -364,10 +434,10 @@ export function createSupabaseStore(): Store {
         rows.push({ user_id: userId, day, start_min: b.start_min, end_min: b.end_min, synced_at: syncedAt });
       }
       const del = await db().from('calendar_blocks').delete().eq('user_id', userId).eq('day', day);
-      if (del.error) throw dbError('replaceCalendarDay', del.error);
+      if (del.error) throw storeFailure('replaceCalendarDay', del);
       if (rows.length === 0) return;
       const ins = await db().from('calendar_blocks').insert(rows);
-      if (ins.error) throw dbError('replaceCalendarDay', ins.error);
+      if (ins.error) throw storeFailure('replaceCalendarDay', ins);
     },
     async getCalendarDay(userId, day) {
       uid(userId, 'getCalendarDay');
@@ -379,18 +449,21 @@ export function createSupabaseStore(): Store {
     // ---- devices ----
     async upsertDevice(userId, device: Device) {
       uid(userId, 'upsertDevice');
+      serviceOnly();
       // apns_token is unique across all users, so a token that moves to a new owner changes owner here
       const res = await db().from('devices')
         .upsert({ user_id: userId, apns_token: device.apns_token, env: device.env, updated_at: device.updated_at }, { onConflict: 'apns_token' });
-      if (res.error) throw dbError('upsertDevice', res.error);
+      if (res.error) throw storeFailure('upsertDevice', res);
     },
     async deleteDevice(userId, apnsToken) {
       uid(userId, 'deleteDevice');
+      serviceOnly();
       const res = await db().from('devices').delete().eq('user_id', userId).eq('apns_token', apnsToken);
-      if (res.error) throw dbError('deleteDevice', res.error);
+      if (res.error) throw storeFailure('deleteDevice', res);
     },
     async listDevices(userId) {
       uid(userId, 'listDevices');
+      serviceOnly();
       const res = await db().from('devices').select('apns_token,env,updated_at').eq('user_id', userId).order('updated_at', { ascending: true });
       return (ok('listDevices', res) as Row[]).map((r) => ({
         apns_token: r.apns_token as string,
@@ -402,6 +475,7 @@ export function createSupabaseStore(): Store {
     // ---- connector tokens ----
     async insertConnectorToken(userId, token) {
       uid(userId, 'insertConnectorToken');
+      serviceOnly();
       const res = await db().from('connector_tokens').insert({
         id: token.id,
         user_id: userId,
@@ -415,6 +489,7 @@ export function createSupabaseStore(): Store {
     },
     /** The one lookup without a user id: it is how a connector token finds its user. */
     async findConnectorTokenByHash(tokenHash) {
+      serviceOnly();
       if (typeof tokenHash !== 'string' || !/^[0-9a-f]{64}$/.test(tokenHash)) return null;
       const res = await db().from('connector_tokens').select('*').eq('token_hash', tokenHash).maybeSingle();
       const row = ok('findConnectorTokenByHash', res) as Row | null;
@@ -422,11 +497,13 @@ export function createSupabaseStore(): Store {
     },
     async listConnectorTokens(userId) {
       uid(userId, 'listConnectorTokens');
+      serviceOnly();
       const res = await db().from('connector_tokens').select('*').eq('user_id', userId).order('created_at', { ascending: true }).order('id', { ascending: true });
       return (ok('listConnectorTokens', res) as Row[]).map(toToken);
     },
     async revokeConnectorToken(userId, id, at) {
       uid(userId, 'revokeConnectorToken');
+      serviceOnly();
       if (!isUuid(id)) return false;
       // only a live token is stamped (a second revoke keeps the first time); true when the token exists at all
       const res = await db().from('connector_tokens').update({ revoked_at: at }).eq('user_id', userId).eq('id', id).is('revoked_at', null).select('id');
@@ -436,14 +513,17 @@ export function createSupabaseStore(): Store {
     },
     async touchConnectorToken(userId, id, at) {
       uid(userId, 'touchConnectorToken');
+      serviceOnly();
       if (!isUuid(id)) return;
       const res = await db().from('connector_tokens').update({ last_used_at: at }).eq('user_id', userId).eq('id', id);
-      if (res.error) throw dbError('touchConnectorToken', res.error);
+      if (res.error) throw storeFailure('touchConnectorToken', res);
     },
 
     // ---- desk ----
     async getDesk(userId) {
       uid(userId, 'getDesk');
+      // session access: the state builder and the assistant's desk tools read "no connection"
+      if (accessMode() === 'session') return null;
       const res = await db().from('desk_connections').select(DESK_COLUMNS).eq('user_id', userId).maybeSingle();
       const row = ok('getDesk', res) as Row | null;
       return row ? toDesk(row) : null;
@@ -451,12 +531,14 @@ export function createSupabaseStore(): Store {
     /** The only read of key_cipher. */
     async getDeskSecret(userId) {
       uid(userId, 'getDeskSecret');
+      serviceOnly();
       const res = await db().from('desk_connections').select('key_cipher').eq('user_id', userId).maybeSingle();
       const row = ok('getDeskSecret', res) as Row | null;
       return row && typeof row.key_cipher === 'string' ? row.key_cipher : null;
     },
     async putDesk(userId, row: NewDeskConnection) {
       uid(userId, 'putDesk');
+      serviceOnly();
       const values: Row = {
         user_id: userId,
         address: row.address,
@@ -476,6 +558,7 @@ export function createSupabaseStore(): Store {
     },
     async patchDesk(userId, patch: DeskPatch) {
       uid(userId, 'patchDesk');
+      serviceOnly();
       const values: Row = {};
       for (const k of DESK_PATCH_KEYS) if (patch[k] !== undefined) values[k] = patch[k];
       if (Object.keys(values).length === 0) return store.getDesk(userId);
@@ -485,16 +568,19 @@ export function createSupabaseStore(): Store {
     },
     async deleteDesk(userId) {
       uid(userId, 'deleteDesk');
+      serviceOnly();
       const res = await db().from('desk_connections').delete().eq('user_id', userId).select('user_id');
       return (ok('deleteDesk', res) as Row[]).length > 0;
     },
     async listHandled(userId) {
       uid(userId, 'listHandled');
+      if (accessMode() === 'session') return [];
       const res = await db().from('desk_handled').select('ref,outcome,item_id,created_at').eq('user_id', userId).order('created_at', { ascending: true });
       return (ok('listHandled', res) as Row[]).map(toHandled);
     },
     async putHandled(userId, row: DeskHandled) {
       uid(userId, 'putHandled');
+      serviceOnly();
       const res = await db().from('desk_handled').insert({
         user_id: userId,
         ref: row.ref,
@@ -504,12 +590,13 @@ export function createSupabaseStore(): Store {
       });
       if (res.error) {
         if (res.error.code === '23505') return false; // the primary key (user_id, ref): already handled
-        throw dbError('putHandled', res.error);
+        throw storeFailure('putHandled', res);
       }
       return true;
     },
     async getDeskGate(userId) {
       uid(userId, 'getDeskGate');
+      serviceOnly();
       const res = await db().from('desk_gate').select('refused_at,busy_until').eq('user_id', userId).maybeSingle();
       const row = ok('getDeskGate', res) as Row | null;
       if (!row) return { refused_at: [], busy_until: null };
@@ -518,9 +605,10 @@ export function createSupabaseStore(): Store {
     },
     async putDeskGate(userId, gate: DeskGate) {
       uid(userId, 'putDeskGate');
+      serviceOnly();
       const res = await db().from('desk_gate')
         .upsert({ user_id: userId, refused_at: gate.refused_at, busy_until: gate.busy_until }, { onConflict: 'user_id' });
-      if (res.error) throw dbError('putDeskGate', res.error);
+      if (res.error) throw storeFailure('putDeskGate', res);
     },
   };
   return store;

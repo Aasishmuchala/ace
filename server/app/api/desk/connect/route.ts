@@ -4,7 +4,7 @@ import { getDomain } from '../../../../lib/domain/instance';
 import { getState } from '../../../../lib/domain/state';
 import { handle, json, nowFor } from '../../../../lib/http';
 import { getStore } from '../../../../lib/store';
-import { deskApiError } from '../errors';
+import { deskApiError, requireDeskAccess } from '../errors';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -43,6 +43,7 @@ async function readCode(req: Request): Promise<string> {
 /** Checks the scanned code (or a pasted key), checks the key with the desk, then seals and stores it. */
 export const POST = handle(async (req: Request) => {
   const { userId } = await requireUser(req);
+  requireDeskAccess();
   const now = nowFor(req);
   const store = getStore();
   await deskApiError(async () => connectDesk(store, userId, await readCode(req), now));

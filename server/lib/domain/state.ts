@@ -17,6 +17,7 @@ import {
   CHASE_BUTTON_LABEL,
 } from '../rules';
 import { deskCardFor } from '../desk/service';
+import { storeAccess } from '../store';
 import type { ItemRow, Person, Store } from '../store/types';
 
 const byDueThenCreated = (a: ItemRow, b: ItemRow) =>
@@ -54,6 +55,9 @@ function chaseButton(it: ItemRow, person: Person | undefined, today: string, opt
  * `forApp: false` is for callers that are not one of the app's own screens (the connector, the assistant's
  * state block). For them no outside service is called and the card only the app draws is left out, so a
  * request from an outside program can never make the server use the desk key.
+ *
+ * In session access (no secret key, 4.13) the desk card is always left out, whatever `desk_prompt_dismissed`
+ * says: the desk needs the secret key, so there is nothing to connect yet.
  */
 export interface StateOptions {
   forApp?: boolean;
@@ -66,7 +70,7 @@ export async function getState(store: Store, userId: string, now: Date, opts: St
     store.listItems(userId, { status: 'open' }),
     store.getCalendarDay(userId, today),
   ]);
-  const desk = opts.forApp === false ? null : await deskCardFor(store, userId, now, settings.desk_prompt_dismissed);
+  const desk = opts.forApp === false || storeAccess() === 'session' ? null : await deskCardFor(store, userId, now, settings.desk_prompt_dismissed);
   const done = await store.listItems(userId, { status: 'done', day: today });
   const personById = new Map(people.map((p) => [p.id, p]));
 
