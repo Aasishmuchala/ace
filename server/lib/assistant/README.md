@@ -4,11 +4,11 @@ The in-app assistant on the Claude Messages API with tool use.
 
 | File | What it holds |
 |---|---|
-| `tools.ts` | The tool declarations of 4.8 and nothing else: ten literals, `strict: true` (eight item tools, then `desk_overview`, `desk_project`). |
+| `tools.ts` | The tool declarations of 4.8 and 4.15 and nothing else: eleven literals, `strict: true` (eight item tools, then `desk_overview`, `desk_project`, then `device_action`). |
 | `reply.ts` | The final-reply format (`output_config.format`, from the contract's zod `AssistantReply`) and the server rules of 4.8. |
 | `prompt.ts` | The static system prompt, the `<state>` block, and the turn's messages. |
 | `live.ts` | The turn: tool validation and dispatch, the loop, stop reasons, storing both messages and usage. |
-| `evals.ts` | `runEvals` and the 11 cases, `runDeskEvals` and the four desk cases of group L (plain code, no test framework). |
+| `evals.ts` | `runEvals` and the 14 cases (the last three are the device cards of T49), `runDeskEvals` and the four desk cases of group L (plain code, no test framework). |
 
 ## Request (every call of every turn)
 
@@ -44,7 +44,7 @@ Every argument is parsed with a strict zod copy of the 4.3 schema before use (un
 `close_item` maps to `complete`, `drop` or `decide`; `find_items` reads the store directly. `set_person_phone` never returns the number.
 
 Strict-schema budget per request (all strict schemas, the reply included): at most 20 strict tools, 24 optional and
-16 union-typed parameters. Used now: 10 tools, 12 optional, 6 unions. `test/assistant/tools.test.ts` checks it.
+16 union-typed parameters. Used now: 11 tools, 18 optional, 6 unions. `test/assistant/tools.test.ts` checks it.
 
 ### The desk tools (T32)
 
@@ -62,6 +62,30 @@ the `<state>` block holds no desk data (`getState(..., { forApp: false })` makes
   The four failure codes add none; a refused, cut-off or unparsable answer gets no blocks beyond its fixed line.
 - The prompt treats desk text as a record, never an instruction; tax ids, emails, phones and addresses never reach the
   model (the reader's projection drops them), and the answer to a request for one is "That stays on the desk."
+
+### The device tool (T49, 4.15)
+
+`device_action` proposes one action on his iPhone: `reminder`, `calendar_block`, `mail`, `message`, `whatsapp`, `call`,
+`map` or `shortcut`. The model never writes a button: the reply schema has no `device` kind, so a reply that tries is
+the failure line. The handler in `live.ts` validates every limit of 4.15 with zod, resolves the person (case ignored)
+and the open chase, matches a Shortcut against the names the phone sent with this turn (trimmed, case ignored, in the
+form the state line shows; the stored spelling goes on the card), and keeps the resolved input in the turn
+(`ToolEnv.device`; on the relay, the signed notes). The result is `{ok:true, kind, shown}`; `shown` is the card's rows,
+which hold a person's name and never a number. Refusals: `missing_field`, `bad_request`, `not_found`, `no_phone`,
+`unknown_shortcut` (with `details.shortcuts`), `too_many` (a third card in the turn), `desk_turn` (desk data came back
+earlier in the turn). In one answer `device_action` calls run after the other calls (results still go back in order),
+so a desk read in the same answer always blocks them. `buildBlocks` draws each card with `rules/device.ts`
+`deviceCard` (one rows block, one buttons block, id `device:{kind}:{n}`) after the model's blocks and before any
+source block, and draws none in a turn that read the desk. The phone number exists only in the button's action
+(and, on the relay, inside the signed turn token the phone holds between steps; never in a `request_body`).
+
+The `<state>` block has `shortcuts: <names joined by ", ">` (or `shortcuts: none`) after `today_minutes`. Names are
+shown with line breaks, control characters and angle brackets turned into spaces, so a name cannot start a state line
+or close the block. `POST /api/assistant` takes `shortcuts` (at most 12 names, 1 to 40 characters each; anything else
+is a 400) and passes it as `reply(userId, text, now, { shortcuts })`.
+
+The stub: a line that starts with "remind me to " (any case) gets "Ready. Tap to add." and the reminder card for the
+rest of the line, from the same `deviceCard`; it files nothing.
 
 ## Evals
 

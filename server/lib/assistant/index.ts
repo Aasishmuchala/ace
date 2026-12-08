@@ -6,8 +6,13 @@ import type { Store } from '../store/types';
 import { liveAssistant } from './live';
 import { stubAssistant } from './stub';
 
+/** What the phone sent with his text besides it: the names of his Shortcuts ACE may run (4.15). */
+export interface TurnOptions {
+  shortcuts?: string[];
+}
+
 export interface Assistant {
-  reply(userId: string, text: string, now: Date): Promise<{ userMessage: Message; assistantMessage: Message }>;
+  reply(userId: string, text: string, now: Date, opts?: TurnOptions): Promise<{ userMessage: Message; assistantMessage: Message }>;
 }
 
 /** Assistant turns one user may start in one IST day, by default. */
@@ -64,9 +69,9 @@ export async function storeFixedReply(
  */
 export function withDailyCap(inner: Assistant, storeOf: () => Store = getStore, cap: () => number = dailyTurns): Assistant {
   return {
-    async reply(userId, text, now) {
+    async reply(userId, text, now, opts) {
       const store = storeOf();
-      if (!(await dailyCapReached(store, userId, now, cap))) return inner.reply(userId, text, now);
+      if (!(await dailyCapReached(store, userId, now, cap))) return inner.reply(userId, text, now, opts);
       return storeFixedReply(store, userId, text, now, DAILY_CAP_TEXT, 'DailyCap');
     },
   };

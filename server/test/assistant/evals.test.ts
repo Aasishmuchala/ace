@@ -68,6 +68,17 @@ const PLANS: Record<string, Plan> = {
     tools: [['set_person_phone', { person_name: 'Ravi', phone: '98123 45678' }]],
     reply: { lines: ["Saved Ravi's new number."] },
   },
+  'Remind me to call the bank tomorrow at four.': {
+    tools: [['device_action', { kind: 'reminder', title: 'Call the bank', date: '2026-12-08', time: '16:00' }]],
+    reply: { lines: ['Ready. Tap it to add the reminder.'] },
+  },
+  'Text Ravi that the invoice is due today.': {
+    tools: [['device_action', { kind: 'message', title: 'Invoice due', person_name: 'Ravi', text: 'Hi Ravi, the invoice is due today. Can you send it?', item_id: 'item-client-invoice' }]],
+    reply: { lines: ['Ready. Tap it and press send in Messages.'] },
+  },
+  'Run my Morning Routine shortcut.': {
+    reply: { lines: ['Morning Routine is not on your Shortcuts list in Settings.'] },
+  },
   'What should I do first?': {
     reply: { lines: ['Start with the bank call; the loan decides what the rest of the week looks like.'] },
   },
@@ -107,8 +118,8 @@ const factory = (client: MessagesClient) => (store: Store) => {
 };
 
 describe('runEvals', () => {
-  it('has the 11 cases', () => {
-    expect(EVAL_CASES.length).toBe(11);
+  it('has the 14 cases', () => {
+    expect(EVAL_CASES.length).toBe(14);
     expect(Object.keys(PLANS).sort()).toEqual(EVAL_CASES.map((c) => c.text).sort());
   });
 

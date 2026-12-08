@@ -19,7 +19,8 @@ import { ApiError, storeMode, toMessage } from '../http';
 import { getStore } from '../store';
 import type { Store } from '../store/types';
 import { dailyCapReached, dailyTurns, DAILY_CAP_TEXT, storeFixedReply } from './index';
-import { MAX_CALLS, prepareTurn, REFUSAL_TEXT, runTool, toolResultText, type DeskTurn, type ToolEnv, type ToolOutcome, type TurnUsage } from './live';
+import type { DeviceInput } from '../rules';
+import { MAX_CALLS, prepareTurn, REFUSAL_TEXT, runOrder, runTool, toolResultText, type DeskTurn, type ToolEnv, type ToolOutcome, type TurnUsage } from './live';
 import { dropNulls, functionCallOutput, inputFromMessages, OPENAI_DEFAULT_MODEL, readResponse, requestBodyFor } from './openai';
 import { turnMessages } from './prompt';
 import { buildBlocks, failureBlocks, parseReply } from './reply';
@@ -71,7 +72,10 @@ const TurnNotes = z.object({
   seen_model: z.string().nullable(),
   /** Desk use in this turn (4.8): calls so far, and the source age once desk data came back. */
   desk: z.object({ calls: z.number().int().min(0), source: z.string().nullable() }),
-  /** Device cards made in this turn (T49 fills it) and the Shortcut names the phone sent (4.15). */
+  /**
+   * Device cards made in this turn, as the resolved inputs `deviceCard` draws (4.15), and the Shortcut names the phone
+   * sent. Signed like the rest, so the count of cards survives between steps; they reach no request body.
+   */
   device: z.array(z.unknown()),
   shortcuts: z.array(z.string()),
   /** True once OpenAI refused `text.format`: every later request states the schema in `instructions`. */
@@ -251,7 +255,8 @@ export async function startTurn(userId: string, req: RelayStartRequest, now: Dat
     return done(ctx, userId, now, userMessage, assistantMessage, null);
   }
 
-  const { history, stateText } = await prepareTurn(ctx.store, ctx.domain, userId, now);
+  const shortcuts = req.shortcuts ?? [];
+  const { history, stateText } = await prepareTurn(ctx.store, ctx.domain, userId, now, shortcuts);
   const input = inputFromMessages(turnMessages(history, stateText, req.text));
   const model = req.model ?? defaultModel();
   const began = ctx.realNow();
@@ -274,7 +279,7 @@ export async function startTurn(userId: string, req: RelayStartRequest, now: Dat
       seen_model: null,
       desk: { calls: 0, source: null },
       device: [],
-      shortcuts: req.shortcuts ?? [],
+      shortcuts,
       fallback: false,
     },
   };
@@ -365,7 +370,13 @@ export async function continueTurn(userId: string, req: RelayContinueRequest, no
     const reply = parseReply(read.text);
     if (!reply) return fail('failed', 'BadReply', status);
     const deskSource = next.notes.desk.source;
-    const blocks = await buildBlocks(reply, { store: ctx.store, userId, now: clock, deskSource: deskSource === null ? null : `Sthyra Desk · ${deskSource}` });
+    const blocks = await buildBlocks(reply, {
+      store: ctx.store,
+      userId,
+      now: clock,
+      deskSource: deskSource === null ? null : `Sthyra Desk · ${deskSource}`,
+      device: next.notes.device as DeviceInput[],
+    });
     const unread = JSON.stringify(blocks) === JSON.stringify(failureBlocks());
     return finish(ctx, next, userId, now, blocks, unread ? 'failed' : null, unread ? 'BadReply' : null, status);
   }
@@ -379,18 +390,23 @@ export async function continueTurn(userId: string, req: RelayContinueRequest, no
     now: clock,
     desk: ctx.deskOf(ctx.store),
     deskTurn,
-    device: next.notes.device,
+    device: next.notes.device as DeviceInput[],
     shortcuts: next.notes.shortcuts,
   };
-  const outputs: ReturnType<typeof functionCallOutput>[] = [];
-  for (const c of read.calls) {
+  // device_action calls run after the answer's other calls (as on the Claude path); results go back in order
+  const outs: ToolOutcome[] = [];
+  for (const i of runOrder(read.calls.map((c) => c.name))) {
     if (ctx.realNow() - p.began > TURN_LIFETIME_MS) return fail('failed', 'TurnTimeout', status);
-    const out: ToolOutcome = c.invalid
+    const c = read.calls[i] as (typeof read.calls)[number];
+    outs[i] = c.invalid
       ? { ok: false, error: 'bad_request', message: 'The arguments are not valid JSON.' }
       : await runTool(env, c.name, dropNulls(c.args));
-    if (next.notes.tools.length < MAX_TOOL_LOG) next.notes.tools.push([c.name.slice(0, 64), out.ok && !out.isError ? 1 : 0]);
-    outputs.push(functionCallOutput(c.call_id, toolResultText(out)));
   }
+  const outputs: ReturnType<typeof functionCallOutput>[] = read.calls.map((c, i) => {
+    const out = outs[i] as ToolOutcome;
+    if (next.notes.tools.length < MAX_TOOL_LOG) next.notes.tools.push([c.name.slice(0, 64), out.ok && !out.isError ? 1 : 0]);
+    return functionCallOutput(c.call_id, toolResultText(out));
+  });
   next.notes.desk = { calls: deskTurn.calls, source: deskTurn.source };
   next.notes.device = env.device ?? [];
   // Rule 4: a sixth request is never issued.
