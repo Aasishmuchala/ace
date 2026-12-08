@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-/** Error codes of 4.3, with their HTTP status. Desk codes are from 4.12. */
+/** Error codes of 4.3, with their HTTP status. Desk codes are from 4.12; `not_ready` from 4.13. */
 export const ERROR_STATUS = {
   bad_request: 400,
   missing_field: 400,
@@ -19,6 +19,7 @@ export const ERROR_STATUS = {
   server_error: 500,
   desk_unreachable: 502,
   desk_not_ready: 503,
+  not_ready: 503,
 } as const;
 
 export type ErrorCode = keyof typeof ERROR_STATUS;
@@ -35,6 +36,12 @@ export const DESK_MESSAGES = {
   desk_not_ready: 'The desk connection is not set up yet.',
   desk_not_connected: 'The desk is not connected.',
   not_found: 'Not on the desk.',
+} as const;
+
+/** Fixed `not_ready` sentences (4.13). */
+export const NOT_READY_MESSAGES = {
+  part: 'This part is not set up yet.',
+  assistant: 'The assistant is not set up yet.',
 } as const;
 
 export const DayItemSchema = z.object({

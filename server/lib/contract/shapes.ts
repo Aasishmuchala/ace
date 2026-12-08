@@ -15,7 +15,50 @@ const NavigateAction = z.object({
   type: z.literal('navigate'),
   screen: z.enum(['brief', 'today', 'people', 'thread']),
 });
-export const Action = z.union([OpAction, ReplyAction, OpenUrlAction, NavigateAction]);
+/* ---- Device actions (4.15) ---- */
+
+/** 24-hour `HH:MM`. */
+export const ClockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+/** Phone digits as stored (4.2): country code first, no plus, 8 to 15 digits. */
+export const PhoneDigits = z.string().regex(/^\d{8,15}$/);
+/** A title, subject, place or Shortcut name drawn on a device card. */
+const DeviceTitle = z.string().min(1).max(120);
+/** A mail or message body, reminder notes, or a Shortcut's input. */
+const DeviceText = z.string().max(1000);
+
+export const DeviceAction = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('reminder'),
+      title: DeviceTitle,
+      notes: DeviceText.nullable(),
+      date: Day.nullable(),
+      time: ClockTime.nullable(),
+    })
+    .refine((a) => a.time === null || a.date !== null, { message: 'A time needs a date.' }),
+  z.object({
+    kind: z.literal('calendar_block'),
+    title: DeviceTitle,
+    date: Day,
+    time: ClockTime,
+    minutes: z.number().int().min(5).max(480),
+  }),
+  z.object({ kind: z.literal('mail'), subject: DeviceTitle, body: DeviceText }),
+  z.object({ kind: z.literal('message'), phone: PhoneDigits.nullable(), body: DeviceText.min(1) }),
+  z.object({ kind: z.literal('call'), phone: PhoneDigits }),
+  z.object({ kind: z.literal('map'), query: DeviceTitle }),
+  z.object({ kind: z.literal('shortcut'), name: z.string().min(1).max(40), input: DeviceText.nullable() }),
+]);
+export type DeviceAction = z.infer<typeof DeviceAction>;
+export const DEVICE_KINDS = ['reminder', 'calendar_block', 'mail', 'message', 'call', 'map', 'shortcut'] as const;
+
+const DeviceActionMember = z.object({
+  type: z.literal('device'),
+  device: DeviceAction,
+  then: OpCall.nullable(),
+});
+
+export const Action = z.union([OpAction, ReplyAction, OpenUrlAction, NavigateAction, DeviceActionMember]);
 export type Action = z.infer<typeof Action>;
 
 export const Button = z.object({

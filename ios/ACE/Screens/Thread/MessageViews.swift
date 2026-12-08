@@ -294,7 +294,8 @@ final class UsedBlocks {
 
 /// A `buttons` block: 44 high, 6 apart, each hugging its label with 14 pt sides; primary ivory or outline.
 /// Every press goes through `AppModel.run`. A `reply` or `op` press disables the block's buttons at once;
-/// a failed op enables them again (a failed reply keeps them: the retry lives on its bubble).
+/// a failed op enables them again (a failed reply keeps them: the retry lives on its bubble). A device button's
+/// outcome sentence (`AppModel.deviceNotes`) is drawn under the block.
 struct BlockButtonsView: View {
     @Environment(AppModel.self) private var model
     @Environment(UsedBlocks.self) private var used
@@ -303,6 +304,21 @@ struct BlockButtonsView: View {
     let key: String
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            row
+            ForEach(buttons) { button in
+                if let note = model.deviceNotes[button.id] {
+                    Text(verbatim: note)
+                        .textStyle(ACEType.detail)
+                        .foregroundStyle(ACEColor.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("thread.device.note.\(button.id)")
+                }
+            }
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 6) {
             ForEach(buttons) { button in
                 Button {
@@ -328,7 +344,7 @@ struct BlockButtonsView: View {
         switch button.action {
         case .reply: locks = true; isOp = false
         case .op: locks = true; isOp = true
-        case .openURL, .navigate: locks = false; isOp = false
+        case .openURL, .navigate, .device: locks = false; isOp = false
         }
         if locks { used.use(key) }
         Task {

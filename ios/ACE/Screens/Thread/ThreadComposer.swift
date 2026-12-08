@@ -40,6 +40,7 @@ struct ThreadComposer: View {
     private var textBar: some View {
         let shape = RoundedRectangle(cornerRadius: ACEMetrics.cardRadius, style: .continuous)
         return HStack(alignment: .bottom, spacing: 12) {
+            VoiceEntryButton()
             Button(action: startListening) {
                 MicCircle()
                     .frame(height: ACEMetrics.composerHeight)

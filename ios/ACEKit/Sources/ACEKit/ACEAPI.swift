@@ -10,8 +10,8 @@ public protocol ACEAPI: Sendable {
     func state() async throws -> ACEState
     /// `POST /api/action {op, args}`
     func action(_ call: OpCall) async throws -> ActionResponse
-    /// `POST /api/assistant {text}`
-    func send(text: String) async throws -> AssistantResponse
+    /// `POST /api/assistant {text, shortcuts?}`; `shortcuts` are the names of his Shortcuts ACE may run (4.15).
+    func send(text: String, shortcuts: [String]) async throws -> AssistantResponse
     /// `GET /api/messages?before=&limit=`; `before` is a message's `created_at`; nil gives the newest page.
     func messages(before: String?, limit: Int) async throws -> MessagesPage
     /// `PUT /api/calendar`; replaces the blocks of each listed day.

@@ -19,11 +19,21 @@ struct ShellView: View {
                 .environment(model)
                 .preferredColorScheme(.dark)
         }
+        .fullScreenCover(isPresented: voicePresented) {
+            makeVoiceModeScreen()
+                .environment(model)
+                .preferredColorScheme(.dark)
+        }
     }
 
     // A plain Binding rather than a local `@Bindable` captured by the sheet's closure, which crashed on iOS 27.2.
     private var settingsPresented: Binding<Bool> {
         let model = model
         return Binding(get: { model.isSettingsPresented }, set: { model.isSettingsPresented = $0 })
+    }
+
+    private var voicePresented: Binding<Bool> {
+        let model = model
+        return Binding(get: { model.isVoicePresented }, set: { model.isVoicePresented = $0 })
     }
 }

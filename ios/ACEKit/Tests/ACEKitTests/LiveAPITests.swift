@@ -141,4 +141,33 @@ struct LiveAPITests {
         }
         #expect(StubProtocol.requests("notoken").isEmpty)
     }
+
+    func assistantBody() throws -> Data {
+        let messages = try JSONSerialization.jsonObject(with: Fixtures.data("messages.design.json")) as! [Any]
+        let state = try JSONSerialization.jsonObject(with: Fixtures.data("state.design.json"))
+        return try JSONSerialization.data(withJSONObject: ["user_message": messages[0],
+                                                           "assistant_message": messages[1], "state": state])
+    }
+
+    @Test("send posts text and the shortcut names when there are some")
+    func sendShortcuts() async throws {
+        StubProtocol.register("send-sc", .init(status: 200, body: try assistantBody()))
+        let reply = try await makeAPI(key: "send-sc").send(text: "Run focus", shortcuts: ["Focus: Deep Work", "Log"])
+        #expect(reply.assistantMessage.id == "msg-thread-02")
+        let req = try #require(StubProtocol.requests("send-sc").first)
+        #expect(req.url?.path == "/api/assistant")
+        let sent = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
+        #expect(sent?["text"] as? String == "Run focus")
+        #expect(sent?["shortcuts"] as? [String] == ["Focus: Deep Work", "Log"])
+    }
+
+    @Test("send leaves shortcuts out when the list is empty")
+    func sendNoShortcuts() async throws {
+        StubProtocol.register("send-none", .init(status: 200, body: try assistantBody()))
+        _ = try await makeAPI(key: "send-none").send(text: "Hi", shortcuts: [])
+        let req = try #require(StubProtocol.requests("send-none").first)
+        let sent = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
+        #expect(sent?.keys.sorted() == ["text"])
+    }
 }
+

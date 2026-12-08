@@ -32,13 +32,16 @@ public actor FixtureAPI: ACEAPI {
         self.delay = delay
     }
 
-    /// Loads `state.<name>.json` and `messages.design.json` from a folder of fixtures, and the connected desk card
-    /// from `state.desk.json` when the folder has it.
+    /// Loads `state.<name>.json` and `messages.<name>.json` (else `messages.design.json`) from a folder of fixtures,
+    /// and the connected desk card from `state.desk.json` when the folder has it.
     public static func load(name: String, from directory: URL, failing: Set<String> = [],
                             delay: Duration = .zero) throws -> FixtureAPI {
         let decoder = ACEJSON.decoder()
         let stateData = try Data(contentsOf: directory.appendingPathComponent("state.\(name).json"))
-        let messagesData = try Data(contentsOf: directory.appendingPathComponent("messages.design.json"))
+        let named = directory.appendingPathComponent("messages.\(name).json")
+        let messagesURL = FileManager.default.fileExists(atPath: named.path)
+            ? named : directory.appendingPathComponent("messages.design.json")
+        let messagesData = try Data(contentsOf: messagesURL)
         let desk = (try? Data(contentsOf: directory.appendingPathComponent("state.desk.json")))
             .flatMap { try? decoder.decode(ACEState.self, from: $0) }?.brief.desk
         return FixtureAPI(state: try decoder.decode(ACEState.self, from: stateData),
@@ -89,7 +92,7 @@ public actor FixtureAPI: ACEAPI {
         return ActionResponse(ok: true, result: OpResult(), state: current)
     }
 
-    public func send(text: String) async throws -> AssistantResponse {
+    public func send(text: String, shortcuts: [String]) async throws -> AssistantResponse {
         try await pause()
         if failing.contains("send") { throw Self.failure }
         let user = Message(id: nextID("user"), role: .user, origin: "chat", createdAt: nextTimestamp(),

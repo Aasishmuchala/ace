@@ -325,3 +325,88 @@ Seeds: the design seed has `desk_prompt_dismissed` true, so `state.design.json` 
 
 ---
 
+### 4.13 Errors, health, environment
+
+- New error code `not_ready`, HTTP 503. Messages: "This part is not set up yet." (a route that needs the database secret key while the server runs without it) and "The assistant is not set up yet." (relay without its signing secret).
+- `GET /api/health` adds `access`: `"memory"`, `"service"` (secret key present) or `"session"`; and `assistant` may be `"none"` (`ACE_ASSISTANT=live` with no `ANTHROPIC_API_KEY`). In that case `POST /api/assistant` stores his message and the fixed reply "The assistant is not connected. Connect ChatGPT in Settings." (`usage.error` `NotConnected`), with no model call.
+- New settings: `ACE_TURN_SECRET` (32 random bytes as base64; made by an agent and piped straight into Vercel as a sensitive value, like `DESK_KEY_SECRET`; memory mode uses a built-in dev secret), `ACE_OPENAI_MODEL` (default `gpt-6.2-sol`). `SUPABASE_PUBLISHABLE_KEY` (already in Vercel, public) is now read by the server in session access.
+
+### 4.14 Relay endpoints (the ChatGPT plan path)
+
+Both need the app session; a connector key gets 401.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `POST /api/assistant/turn` | `{text (1 to 4000), shortcuts?: string[] (at most 12, each 1 to 40 characters), model?: string matching ^[a-z0-9][a-z0-9._-]{0,63}$}` | a `RelayStep` |
+| `POST /api/assistant/turn/continue` | `{turn: string (at most 20000), request_body: string (at most 400000), result}` | a `RelayStep` |
+
+```
+RelayStep = {done:false, turn, request_body}          // request_body: JSON text; the phone sends these exact bytes to OpenAI
+          | {done:true, user_message, assistant_message, state, relay_error: "usage_limit"|"not_eligible"|"auth"|"failed"|null}
+result    = {status:"event", event: string}           // the data text of the stream's last event, unchanged (at most 400000)
+          | {status:"transport", http_status: int|null, code: string|null}   // no last event: an HTTP error, or the stream was cut (code "stream_cut")
+```
+
+Rules:
+1. The server never receives, stores or logs an OpenAI token, and never calls OpenAI. The response carries no address: the phone posts only to its own built-in OpenAI address.
+2. `turn` is opaque to the phone. It is signed by the server (HMAC-SHA256 with `ACE_TURN_SECRET`) over: the user id, the turn's clock, the real issue time, the step number, the SHA-256 of `request_body`, his text, and the turn's notes (tool log, token counts, desk use, device cards, shortcut names, model). The server keeps no turn in memory or in the database.
+3. `continue` is refused with 400 `bad_request` "That turn is not valid." when the signature fails, the `request_body` hash differs, or the token belongs to another user; with 400 `bad_request` "That turn ran out of time." when more than 120 seconds have passed since the turn began. Nothing is stored in either case.
+4. A turn makes at most 5 model requests (the same `MAX_CALLS` as the Claude path). A sixth is never issued: the turn ends with the failure reply.
+5. Messages are stored only when a turn ends (`done:true`): his message at the turn's clock, the reply after it. A turn the phone abandons stores nothing; items a tool already filed remain.
+6. The daily cap (4.4) is checked when a turn starts: at the cap, the first answer is already `done:true` with the cap's fixed reply.
+7. The request the server builds: `model`, `instructions` (the system prompt of the Claude path, word for word), `input` (the same history, state block and text), `tools` (the same tools, translated), the reply format, `store:false`, `stream:true`. Never a field from the omit list of section 3, never a `system` item. Tool arguments from the model pass the same validation as on the Claude path; a `null` argument is treated as absent.
+8. What the model said is read only from an event whose type is `response.completed` and whose `response.status` is `completed`. A refusal gives the fixed line "I cannot help with that one." Anything unreadable gives the failure reply.
+9. Failure text stored as the reply, by the code the phone or the stream reported: `subscription_sharing_usage_limit_exceeded` "Usage limit reached." (`usage_limit`); `subscription_sharing_user_not_eligible` "Your ChatGPT plan cannot be used here." (`not_eligible`); `auth`, `subscription_sharing_invalid_user` or HTTP 401 "ChatGPT is disconnected. Connect it again in Settings." (`auth`); anything else "That did not go through. Say it once more." (`failed`). `usage.error` holds the code; `usage.provider` is `"chatgpt"`.
+10. Missing or short `ACE_TURN_SECRET` on Supabase: 503 `not_ready` "The assistant is not set up yet."
+
+### 4.15 Device actions
+
+`Action` gains one member, and `POST /api/assistant` and the relay accept `shortcuts` (4.14):
+
+```
+Action += {type:"device", device: DeviceAction, then: {op,args}|null}
+DeviceAction =
+    {kind:"reminder",       title, notes: string|null, date: "YYYY-MM-DD"|null, time: "HH:MM"|null}   // time only with a date
+  | {kind:"calendar_block", title, date, time, minutes}          // minutes 5 to 480
+  | {kind:"mail",           subject, body}                       // no recipient: ACE stores no email address; he picks it in Mail
+  | {kind:"message",        phone: string|null, body}            // digits only, country code first (4.2); null opens the composer with no recipient
+  | {kind:"call",           phone: string}
+  | {kind:"map",            query}
+  | {kind:"shortcut",       name, input: string|null}
+```
+
+A WhatsApp draft is the existing `open_url` action with a `https://wa.me/` link; nothing new.
+
+Assistant tool 11, `device_action` (strict, on both providers). Arguments: `kind` (`reminder`, `calendar_block`, `mail`, `message`, `whatsapp`, `call`, `map`, `shortcut`), `title` (required, 1 to 120: the reminder or event title, the mail subject, the place, the Shortcut's name; for message, whatsapp and call a two-word topic), and optional `text` (at most 1000: mail or message body, reminder notes, Shortcut input), `person_name`, `date`, `time` (24-hour `HH:MM`), `minutes`, `item_id`.
+
+| kind | Needs | Card rows (label, value) | Button | Action |
+|---|---|---|---|---|
+| reminder | `title` | Reminder, title · When, when-label (only with a date) · Notes, says(text) (only with text) | "Add reminder" | device reminder |
+| calendar_block | `title`, `date`, `time`; `minutes` default 30 | Calendar, title · When, when-label · Length, `durationLabel(minutes)` | "Add to calendar" | device calendar_block |
+| mail | `title` | Mail, title · Says, says(text) (only with text) | "Open Mail" | device mail (`body` "" when no text) |
+| message | `text` | Message, person's name or "Pick the person" · Says, says(text) | "Open Messages" | device message |
+| whatsapp | `text` | WhatsApp, person's name or "Pick the person" · Says, says(text) | "WhatsApp" (icon `send`) | `open_url` built by `waLink` (4.6) |
+| call | `person_name` | Call, person's name | "Call {first word of the name}", its first 18 characters | device call |
+| map | `title` | Map, title | "Open Maps" | device map |
+| shortcut | `title` in the request's `shortcuts` (trimmed, case ignored; the stored spelling is used) | Shortcut, name · Input, says(text) (only with text) | "Run shortcut" | device shortcut |
+
+- when-label: `weekdayDayMonth(date)` ("Wed 9 Dec"), plus " · HH:MM" with a time. says(s): whitespace runs become one space, then `clip(…, 60)` (4.12).
+- Every button: style `primary`, `icon` null except WhatsApp, id `device:{kind}:{n}` (n from 0 in the turn). `then` is `{op:"log_chase", args:{item_id}}` when `item_id` names an open chase and the kind is message, whatsapp or call; otherwise null.
+- Tool errors (returned to the model as an error result, nothing drawn): `missing_field`; `bad_request` (time without a date, a date that does not exist, a bad time, minutes out of range, `item_id` on another kind, or an item that is not an open chase); `not_found` (no person by that name); `no_phone` (call for a person with no number); `unknown_shortcut` (with `details.shortcuts`); `too_many` (a third device action in one turn); `desk_turn` (any device action after a desk tool returned data in the same turn).
+- Tool result on success: `{ok:true, kind, shown}` where `shown` is the rows as "Label: value" joined by "; ". It never contains a phone number.
+- The server appends each card (one `rows` block, one `buttons` block) after the model's own blocks and before any source block.
+- The phone performs it only on his tap (4.16). After it is done or opened, `then` runs, as for `open_url`.
+
+### 4.16 On the phone (no HTTP)
+
+- URL scheme `ace`. Links: `ace://voice`; `ace://open/{brief|today|people|thread}`; `ace://x/shortcut/{ok|cancel|error}` (Shortcuts adds `result` or `errorMessage`).
+- Device outcomes, fixed sentences drawn under the card and spoken in voice mode: reminder "Added to Reminders." / "Reminders is off for ACE. Turn it on in Settings."; calendar "Added to your calendar." / "Calendar is off for ACE. Turn it on in Settings."; a failed save "That did not save. Try again."; mail with no way to open "Mail is not set up on this iPhone."; message "Messages is not available on this device."; call "This device cannot place calls."; map or shortcut that does not open "That did not open."; shortcut back "Shortcut finished." (plus ": {result}" cut to 120), "Shortcut cancelled.", "The shortcut failed. Check its name in Shortcuts."
+- App Group `group.com.aasish.ace`, two files: `snapshot.json` (the widget's data) and `inbox.jsonl` (shared text waiting to be filed). No token, key or session is ever written there.
+- Voice: a button may be triggered by voice only when its action is `op`, `reply`, `navigate`, or `device` of kind `reminder` or `calendar_block`. Everything else needs a tap.
+- New Debug-only launch arguments are listed in each task. A Release build reads none (T38's rule).
+
+### 4.17 Database
+
+Migration `0006_single_owner.sql` (T42): no new table. Two triggers on `auth.users` so that the app has one owner (T42's spec). Tables, policies and grants are unchanged: ten tables, five policies.
+
+---

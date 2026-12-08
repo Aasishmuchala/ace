@@ -28,8 +28,8 @@ public final class LiveAPI: ACEAPI {
         try await request("POST", "api/action", body: call)
     }
 
-    public func send(text: String) async throws -> AssistantResponse {
-        try await request("POST", "api/assistant", body: ["text": text])
+    public func send(text: String, shortcuts: [String]) async throws -> AssistantResponse {
+        try await request("POST", "api/assistant", body: AssistantBody(text: text, shortcuts: shortcuts))
     }
 
     public func messages(before: String?, limit: Int) async throws -> MessagesPage {
@@ -87,6 +87,20 @@ public final class LiveAPI: ACEAPI {
 
     struct Ack: Decodable {}
 
+    /// `{text, shortcuts?}`: the list is left out when it is empty.
+    struct AssistantBody: Encodable {
+        var text: String
+        var shortcuts: [String]
+
+        enum CodingKeys: String, CodingKey { case text, shortcuts }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(text, forKey: .text)
+            if !shortcuts.isEmpty { try c.encode(shortcuts, forKey: .shortcuts) }
+        }
+    }
+
     struct DeviceBody: Encodable {
         var apnsToken: String
         var env: DeviceEnvironment
@@ -125,11 +139,11 @@ public final class LiveAPI: ACEAPI {
         return req
     }
 
-    private func request<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> T {
+    func request<T: Decodable>(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> T {
         try await perform(makeRequest(method, path, query: query, body: nil))
     }
 
-    private func request<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B) async throws -> T {
+    func request<T: Decodable, B: Encodable>(_ method: String, _ path: String, body: B) async throws -> T {
         let data: Data
         do {
             data = try ACEJSON.encoder().encode(body)

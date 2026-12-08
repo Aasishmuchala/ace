@@ -152,4 +152,36 @@ struct DecodingTests {
         #expect(AccentText.runs("plain") == [.init(text: "plain", accent: false)])
         #expect(AccentText.runs("a ==b") == [.init(text: "a ==b", accent: false)])
     }
+
+    @Test("the device thread decodes into eight cards, one per kind")
+    func deviceThread() throws {
+        let m = try ACEJSON.decoder().decode([Message].self, from: Fixtures.data("messages.device.json"))
+        #expect(m.count == 16)
+        let buttons = m.filter { $0.role == .assistant }.compactMap { message -> ACEButton? in
+            guard case .buttons(let b) = message.blocks.last else { return nil }
+            return b.first
+        }
+        #expect(buttons.map(\.id) == ["device:reminder:0", "device:calendar_block:0", "device:mail:0",
+                                      "device:message:0", "device:whatsapp:0", "device:call:0", "device:map:0",
+                                      "device:shortcut:0"])
+        #expect(buttons[0].action == .device(.reminder(title: "Call the bank", notes: nil, date: "2026-12-09",
+                                                       time: "16:00"), then: nil))
+        #expect(buttons[1].action == .device(.calendarBlock(title: "Deck review", date: "2026-12-08", time: "10:30",
+                                                            minutes: 45), then: nil))
+        #expect(buttons[3].action == .device(.message(phone: "919812345678",
+                                                      body: "Hi Ravi, the invoice is due today. Can you send it?"),
+                                             then: nil))
+        guard case .openURL(let url, nil) = buttons[4].action else { Issue.record("WhatsApp is open_url"); return }
+        #expect(url.hasPrefix("https://wa.me/919812345678?text="))
+        #expect(buttons[7].action == .device(.shortcut(name: "Focus: Deep Work", input: "90 min"), then: nil))
+        #expect(buttons.map { $0.action.allowsVoice } == [true, true, false, false, false, false, false, false])
+    }
+
+    @Test("the device thread round-trips through encode and decode")
+    func deviceRoundTrip() throws {
+        let m = try ACEJSON.decoder().decode([Message].self, from: Fixtures.data("messages.device.json"))
+        let again = try ACEJSON.decoder().decode([Message].self, from: ACEJSON.encoder().encode(m))
+        #expect(again == m)
+    }
 }
+
