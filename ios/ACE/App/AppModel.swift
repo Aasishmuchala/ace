@@ -31,8 +31,9 @@ final class AppModel {
     private(set) var failedMessageIDs: Set<String> = []
     /// Buttons whose call is in flight (draw them disabled).
     private(set) var busyButtonIDs: Set<String> = []
-    /// The sentence drawn under a device card, by button id (contract 4.16: "Added to Reminders.", ...).
-    private(set) var deviceNotes: [String: String] = [:]
+    /// The sentence drawn under a device card (contract 4.16: "Added to Reminders.", ...) and whether the card
+    /// already wrote, by message and button: button ids repeat from reply to reply.
+    private(set) var deviceNotes = DeviceCardNotes()
     /// The relay error of the last reply (`usage_limit`, `not_eligible`, `auth`, `failed`), nil when it went through
     /// or came from the server's own assistant.
     private(set) var lastRelayError: String?
@@ -66,8 +67,8 @@ final class AppModel {
     let isFixture: Bool
     private let runner: ActionRunner
     private let transport: any AssistantTransport
-    /// The last Shortcut button he pressed: a Shortcut coming back (`ace://x/shortcut/...`) notes under it.
-    private var lastShortcutButtonID: String?
+    /// The last Shortcut card he pressed: a Shortcut coming back (`ace://x/shortcut/...`) notes under it.
+    private var lastShortcutCard: (message: String, button: String)?
     /// A link to route once after the first load (`-ACEOpenURL`).
     private var pendingLink: DeepLink?
 
@@ -214,10 +215,12 @@ final class AppModel {
     /// Runs a server button: an op (ticks and decisions show at once and revert on failure), a reply (sent as his
     /// next message, Thread opens), a navigation, a WhatsApp link (then its follow-up op), or a device action (its
     /// outcome sentence goes to `deviceNotes`, then its follow-up op when it was done), or a mail reply (opens the
-    /// reply sheet; nothing is called, and a card already sent opens nothing).
+    /// reply sheet; nothing is called, and a card already sent opens nothing). `message` is the id of the message
+    /// the button sits in ("" outside a reply): a card that already added its reminder or calendar block does
+    /// nothing more.
     /// Returns true when it went through.
     @discardableResult
-    func run(_ button: ACEButton) async -> Bool {
+    func run(_ button: ACEButton, in message: String = "") async -> Bool {
         let step = ActionRunner.step(for: button)
         switch step {
         case .reply(let text):
@@ -230,7 +233,8 @@ final class AppModel {
             lastError = ACEAPIError(status: 0, code: "refused", message: reason)
             return false
         case .device(let action, _):
-            if case .shortcut = action { lastShortcutButtonID = button.id }
+            guard !deviceNotes.isWritten(message: message, button: button.id) else { return false }
+            if case .shortcut = action { lastShortcutCard = (message, button.id) }
         case .mailReply(let action):
             guard !MailSentStore.isSent(button.id) else { return false }
             mailReplyButtonID = button.id
@@ -257,7 +261,9 @@ final class AppModel {
                 lastError = ACEAPIError(status: 0, code: "refused", message: reason)
                 return false
             case .device(let outcome, let response):
-                deviceNotes[button.id] = outcome.note
+                if case .device(let action, _) = step {
+                    deviceNotes.record(outcome, of: action, message: message, button: button.id)
+                }
                 if let response { apply(response.state, request: ticket) }
                 return outcome.done
             case .reply, .navigate, .mailReply:
@@ -417,17 +423,19 @@ final class AppModel {
         case .open(let target):
             navigate(to: target)
         case .shortcut(let status, let text):
-            guard let id = lastShortcutButtonID else { return }
-            deviceNotes[id] = status.sentence(text: text)
+            guard let card = lastShortcutCard else { return }
+            deviceNotes.setNote(status.sentence(text: text), message: card.message, button: card.button)
         }
     }
 
     // MARK: Session
 
     /// Signs out: first removes this phone's push token from the server (best effort, a few seconds at most), then
-    /// drops the session. `sessionEnded` (after a 401) skips the device call, which could not go through.
+    /// drops the session. `sessionEnded` (after a 401) skips the device call, which could not go through. Gmail is
+    /// disconnected too (its credential deleted, then revoked), so the next person to sign in finds no mail lent.
     func signOut(sessionEnded: Bool = false) async {
         if !sessionEnded { await PushRegistrar.shared.signOut() }
+        await MailSession.shared.disconnect()
         await session.signOut()
     }
 

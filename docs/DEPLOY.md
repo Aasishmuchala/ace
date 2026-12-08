@@ -17,7 +17,7 @@ Server variables (CONTRACT 4.10): `SUPABASE_URL` = the URL above; `SUPABASE_SECR
 
 Schema: the migrations in `supabase/migrations/` are applied in file order by the orchestrator's Supabase connection (apply-migration tool), then the security advisor is run. Details and the check queries are in `supabase/README.md`. No demo data goes into this project.
 
-Auth: sign-up is switched off; his one user was made by hand in the dashboard (T13). Every auth user gets a `settings` row from the trigger in `0003_user_bootstrap.sql`.
+Auth: one owner (`0006_single_owner.sql`). Sign-ups are open only while he makes his account in the app and are switched off again once it is confirmed; 'Confirm email' stays on. Every auth user gets a `settings` row from the trigger in `0003_user_bootstrap.sql`.
 
 ## Vercel
 

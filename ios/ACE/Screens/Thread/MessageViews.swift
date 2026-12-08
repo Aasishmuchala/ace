@@ -200,7 +200,7 @@ struct AssistantMessageView: View {
             VStack(alignment: .leading, spacing: Self.blockGap) {
                 AssistantMark()
                 ForEach(Array(message.blocks.enumerated()), id: \.offset) { index, block in
-                    BlockView(block: block, key: "\(message.id)#\(index)")
+                    BlockView(block: block, key: "\(message.id)#\(index)", message: message.id)
                         // A second source line right after another (items, then desk) joins it as one two-line
                         // footnote: 2 apart instead of the 6 between blocks.
                         .padding(.top, index > 0 && block.isSource && message.blocks[index - 1].isSource
@@ -220,6 +220,8 @@ struct BlockView: View {
     let block: Block
     /// Identifies the block (message id and index), to remember that its buttons were used.
     let key: String
+    /// The id of the message the block sits in, for its device cards.
+    var message = ""
 
     var body: some View {
         switch block {
@@ -239,7 +241,7 @@ struct BlockView: View {
             BlockRowsView(rows: rows)
                 .padding(.top, 4)
         case .buttons(let buttons):
-            BlockButtonsView(buttons: buttons, key: key)
+            BlockButtonsView(buttons: buttons, key: key, message: message)
                 .padding(.top, 4)
         case .source(let text):
             Text(verbatim: text)
@@ -295,7 +297,8 @@ final class UsedBlocks {
 /// A `buttons` block: 44 high, 6 apart, each hugging its label with 14 pt sides; primary ivory or outline.
 /// Every press goes through `AppModel.run`. A `reply` or `op` press disables the block's buttons at once;
 /// a failed op enables them again (a failed reply keeps them: the retry lives on its bubble). A device button's
-/// outcome sentence (`AppModel.deviceNotes`) is drawn under the block. A mail reply card that was sent
+/// outcome sentence (`AppModel.deviceNotes`) is drawn under the block, for this message's card only; once it
+/// added its reminder or calendar block the button is off. A mail reply card that was sent
 /// (`MailSentStore`) has its button off and "Sent." under it.
 struct BlockButtonsView: View {
     @Environment(AppModel.self) private var model
@@ -303,6 +306,8 @@ struct BlockButtonsView: View {
 
     let buttons: [ACEButton]
     let key: String
+    /// The id of the message the buttons sit in (the same in Thread and in voice mode).
+    var message = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -333,7 +338,8 @@ struct BlockButtonsView: View {
                 .buttonStyle(ACEButtonStyle(kind: .init(button.style),
                                             sidePadding: button.label.isEmpty ? 0 : ACEButtonStyle.labelSidePadding))
                 .disabled(used.keys.contains(key) || model.busyButtonIDs.contains(button.id)
-                          || isSentReply(button))
+                          || isSentReply(button)
+                          || model.deviceNotes.isWritten(message: message, button: button.id))
                 .accessibilityIdentifier("button.\(button.id)")
                 .accessibilityLabel(button.label.isEmpty ? "Send" : button.label)
             }
@@ -347,7 +353,7 @@ struct BlockButtonsView: View {
 
     /// The sentence under a button: "Sent." for a sent reply card, else the device note.
     private func note(for button: ACEButton) -> String? {
-        isSentReply(button) ? "Sent." : model.deviceNotes[button.id]
+        isSentReply(button) ? "Sent." : model.deviceNotes.note(message: message, button: button.id)
     }
 
     private func press(_ button: ACEButton) {
@@ -360,7 +366,7 @@ struct BlockButtonsView: View {
         }
         if locks { used.use(key) }
         Task {
-            let ok = await model.run(button)
+            let ok = await model.run(button, in: message)
             if !ok, isOp { used.release(key) }
         }
     }
