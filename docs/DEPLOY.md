@@ -13,7 +13,7 @@
 
 The URL and the publishable key are public by design: the publishable key acts as the `anon` role, and `anon` has no privilege on any table. The secret key (role `service_role`) is used only by the server as `SUPABASE_SECRET_KEY`; it is never written in this repo, in a file on this Mac, or in a message.
 
-Server variables (CONTRACT 4.10): `SUPABASE_URL` = the URL above; `SUPABASE_SECRET_KEY` = the secret key, set as a sensitive value where the server runs.
+Server variables (CONTRACT 4.10, 4.13): `SUPABASE_URL` = the URL above; `SUPABASE_PUBLISHABLE_KEY` = the publishable key above (the server reads it in session access); `SUPABASE_SECRET_KEY` = the secret key, set as a sensitive value where the server runs, and optional since Stage 7 (section "ChatGPT plan and session access").
 
 Schema: the migrations in `supabase/migrations/` are applied in file order by the orchestrator's Supabase connection (apply-migration tool), then the security advisor is run. Details and the check queries are in `supabase/README.md`. No demo data goes into this project.
 
@@ -33,13 +33,48 @@ The production URL is the project's stable domain. The other alias, `https://ace
 
 Production environment variable names set: `ACE_STORE`, `ACE_ASSISTANT`, `ACE_MODEL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (the public key above; the self-test signs its temporary users in with it), `APNS_BUNDLE_ID`, `CRON_SECRET`. The `CRON_SECRET` value is kept only in Vercel and in `.secrets/ops` (untracked, mode 600).
 
-Still to add by the owner (T18, as sensitive values): `ANTHROPIC_API_KEY`, `SUPABASE_SECRET_KEY`.
+Still to add (section "ChatGPT plan and session access"): `ACE_TURN_SECRET` (T54, by the orchestrator, piped straight into Vercel). Optional, by the owner and only when he wants those parts (T18, as sensitive values): `SUPABASE_SECRET_KEY` (the Claude connector, notifications, the desk, the self-test), `ANTHROPIC_API_KEY` (the Claude path of the assistant).
 
 Redeploy (from `server/`, after committing):
 
 ```
 cd ~/Desktop/ace/server && ~/.nvm/versions/node/v22.4.0/bin/vercel deploy --prod --yes --scope sthyra1
 ```
+
+## ChatGPT plan and session access (Stage 7)
+
+Since Stage 7 the core app needs no secret key on the server. The assistant runs on his ChatGPT plan through the phone (the relay, CONTRACT 4.14): the server builds every model request and runs every tool, the phone forwards the request to OpenAI with its own token, and the server never receives, stores or logs an OpenAI token and never calls OpenAI.
+
+Settings (CONTRACT 4.13; Production, names only):
+
+| Setting | Needed for | Value |
+|---|---|---|
+| `ACE_TURN_SECRET` | the relay (`/api/assistant/turn`, `/api/assistant/turn/continue`) and the mail send ticket | 32 random bytes as base64. Made by `openssl rand -base64 32` and piped straight into `vercel env add ACE_TURN_SECRET production --sensitive --scope sthyra1`; never displayed, written to a file or put in `.secrets`. Without it (or shorter than 32 bytes) the relay answers 503 `not_ready` "The assistant is not set up yet." and health shows `mail: "off"`. Memory mode uses a built-in dev secret. |
+| `ACE_OPENAI_MODEL` | optional | The model the relay asks for when the phone names none; default `gpt-6.2-sol`. The phone's model picker overrides it per request. |
+| `SUPABASE_PUBLISHABLE_KEY` | session access, sign-in checks | The public key of the Supabase section (already set). |
+| `SUPABASE_SECRET_KEY` | optional | Switches the server to service access (below). |
+| `ANTHROPIC_API_KEY` | optional | The Claude path ("Server" in the app's ChatGPT section). Without it and with `ACE_ASSISTANT=live`, health shows `assistant: "none"` and `POST /api/assistant` stores his message with the fixed reply "The assistant is not connected. Connect ChatGPT in Settings." and makes no model call. |
+
+Access, shown by `GET /api/health` as `access`:
+
+- `service`: `SUPABASE_SECRET_KEY` is set. Exactly the path before Stage 7: one server client, an explicit `user_id` on every query.
+- `session`: no secret key. Each request reaches the database as him, with his own access token and the publishable key, on a client made for that request only; row-level security is the lock, and every query still carries his `user_id`.
+- `memory`: `ACE_STORE=memory` (local only).
+
+What works in session access (no secret key): sign-in, Brief, Today, People, Thread, every button and op, the calendar sync, the assistant on his ChatGPT plan through the relay, device cards (Reminders, Calendar, Mail, Messages, calls, Maps, Shortcuts, all done on the phone), Siri, the widget and Share to ACE.
+
+What answers 503 `not_ready` "This part is not set up yet." until the secret key is added: the Claude connector (`/api/connector/*`, `/api/mcp`), notifications (`/api/devices`) and the two daily jobs (`/api/cron/*`), the self-test (`/api/ops/selftest`) and deep health (`/api/health?deep=1`). The desk routes answer their own 503 `desk_not_ready`, the assistant's desk tools answer "not connected", and Brief shows no desk card. The checks below (self-test, deep health, burst, evals) therefore need the secret key.
+
+One owner: `0006_single_owner.sql` (`supabase/README.md`) makes the database refuse every account after the first confirmed one. He makes his account in the app (`docs/SETUP.md`, steps 2 and 3), then switches "Allow new users to sign up" off; "Confirm email" stays on.
+
+Order of the release (T54), from a clean tree (`git status --porcelain server` prints nothing):
+
+1. The orchestrator applies `0006_single_owner.sql` through its own database connection and runs the check queries in `supabase/README.md`.
+2. `openssl rand -base64 32 | vercel env add ACE_TURN_SECRET production --sensitive --scope sthyra1`. If the pipe is refused, stop.
+3. `vercel env ls production --scope sthyra1` lists `ACE_TURN_SECRET`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_URL`, `ACE_STORE`, `CRON_SECRET`. Neither `SUPABASE_SECRET_KEY` nor `ANTHROPIC_API_KEY` is required.
+4. From `server/`: `vercel deploy --prod --scope sthyra1`.
+5. With `B=https://ace-inky-six.vercel.app`, never signing in and never sending a real token: `curl -s $B/api/health` holds `"store":"supabase"`, `"access":"session"`, `"assistant":"none"`; `$B/api/state` answers 401; `POST $B/api/assistant/turn` with no session answers 401; `POST $B/api/dev/reset` answers 404; `$B/api/cron/brief` with the ops secret answers 503; `POST $B/api/assistant/turn/continue` with the bearer `dev` answers 401. The dated result lines go under this list.
+6. Then the owner follows `docs/SETUP.md` (T55). The orchestrator counts the rows of `auth.users` before his step 2 (no account) and after it (exactly one confirmed), counts only, never an address.
 
 ## Checks
 
