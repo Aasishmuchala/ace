@@ -33,7 +33,7 @@ final class AppModel {
     private(set) var busyButtonIDs: Set<String> = []
     /// The sentence drawn under a device card (contract 4.16: "Added to Reminders.", ...) and whether the card
     /// already wrote, by message and button: button ids repeat from reply to reply.
-    private(set) var deviceNotes = DeviceCardNotes()
+    private(set) var deviceNotes = DeviceCardNotes(kept: DeviceWrittenStore.load())
     /// The relay error of the last reply (`usage_limit`, `not_eligible`, `auth`, `failed`), nil when it went through
     /// or came from the server's own assistant.
     private(set) var lastRelayError: String?
@@ -67,8 +67,9 @@ final class AppModel {
     let isFixture: Bool
     private let runner: ActionRunner
     private let transport: any AssistantTransport
-    /// The last Shortcut card he pressed: a Shortcut coming back (`ace://x/shortcut/...`) notes under it.
-    private var lastShortcutCard: (message: String, button: String)?
+    /// The Shortcut card he pressed: a Shortcut coming back (`ace://x/shortcut/...`) notes under it, once, within
+    /// ten minutes. Real clock, not `-ACENow`: this is elapsed time.
+    private var shortcutWait = ShortcutWait()
     /// A link to route once after the first load (`-ACEOpenURL`).
     private var pendingLink: DeepLink?
 
@@ -234,7 +235,7 @@ final class AppModel {
             return false
         case .device(let action, _):
             guard !deviceNotes.isWritten(message: message, button: button.id) else { return false }
-            if case .shortcut = action { lastShortcutCard = (message, button.id) }
+            if case .shortcut = action { shortcutWait.start(message: message, button: button.id, now: Date()) }
         case .mailReply(let action):
             guard !MailSentStore.isSent(button.id) else { return false }
             mailReplyButtonID = button.id
@@ -262,7 +263,9 @@ final class AppModel {
                 return false
             case .device(let outcome, let response):
                 if case .device(let action, _) = step {
+                    let before = deviceNotes.kept
                     deviceNotes.record(outcome, of: action, message: message, button: button.id)
+                    if deviceNotes.kept != before { DeviceWrittenStore.save(deviceNotes.kept) }
                 }
                 if let response { apply(response.state, request: ticket) }
                 return outcome.done
@@ -423,7 +426,7 @@ final class AppModel {
         case .open(let target):
             navigate(to: target)
         case .shortcut(let status, let text):
-            guard let card = lastShortcutCard else { return }
+            guard let card = shortcutWait.take(now: Date()) else { return }
             deviceNotes.setNote(status.sentence(text: text), message: card.message, button: card.button)
         }
     }
