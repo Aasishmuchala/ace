@@ -10,8 +10,9 @@ import XCTest
 /// - `ACE_GOOGLE_URL`: the Google stand-in (`PORT=4396 node scripts/google-standin.mjs`), as `http://127.0.0.1:4396`.
 /// The live tests are skipped when either is missing or does not answer; the two fixture tests need neither.
 ///
-/// Every launch starts with no sent replies remembered (`-ACEMailSentReset`, Debug only), and the store is cleared
-/// again after each test, so the fixture card of `ThreadTests` never reads as sent.
+/// Every launch starts with no sent or unsure replies remembered (`-ACEMailSentReset`, Debug only), and the store is
+/// cleared again after each test, so the fixture card of `ThreadTests` never reads as sent or opens with a caution.
+/// The one launch without the switch is the second launch of (4d), which is about what the first one stored.
 @MainActor
 final class MailReplyTests: XCTestCase {
     private static let now = "2026-12-08T04:30:00Z"
@@ -33,13 +34,15 @@ final class MailReplyTests: XCTestCase {
 
     private var server: URL!
     private var google: URL!
+    /// The stand-in token lent at the last live launch, for a second launch in the same test. Never printed.
+    private var lent: String?
 
     override func setUp() {
         continueAfterFailure = false
     }
 
     override func tearDown() {
-        // Leave no sent reply remembered for the other test classes.
+        // Leave no sent or unsure reply remembered for the other test classes.
         let app = XCUIApplication()
         app.launchArguments = ["-ACEFixture", "design", "-ACEMailSentReset"]
         app.launch()
@@ -264,6 +267,50 @@ final class MailReplyTests: XCTestCase {
         XCTAssertEqual(count(after, "drafts"), 1, "opening the sheet again makes no draft")
     }
 
+    // MARK: (4d) The caution survives ACE being closed
+
+    /// A send whose outcome nobody knows, then ACE closed and opened again: the card's sheet opens with the caution
+    /// and makes nothing by being opened. The second launch keeps what the first one stored: no `-ACEMailSentReset`,
+    /// and neither the server nor the stand-in is reset.
+    func testCautionSurvivesClosingACE() async throws {
+        let words = "Thanks Arun. Noted."
+        let app = try await launchLive()
+        let review = askForReply(app, "reply to the first mail: \(words)", thread: Self.t1, text: words)
+        review.tap()
+        waitForThread(app, to: Self.arun)
+
+        // The mail goes out, but the answer comes too late: nobody on the phone knows.
+        try await mode("slowsend")
+        app.buttons["mail.reply.send"].tap()
+        XCTAssertTrue(waitForNote(app, Self.unreachable, timeout: 40), "note: \(noteText(app))")
+        let before = try await googleLog()
+        XCTAssertEqual(count(before, "drafts"), 1)
+        XCTAssertEqual(count(before, "sends"), 1)
+        XCTAssertEqual(count(before, "sent"), 1, "the mail did go out")
+
+        // ACE is closed with that send unsettled, and opened again.
+        app.terminate()
+        try await mode("ok")
+        let again = try relaunchLive()
+
+        // The card is still live (nothing told ACE the mail went out), and its sheet opens with the caution above
+        // its buttons. The thread's last message is now his own reply, so the sheet shows that mail's recipient.
+        let card = again.buttons["button.\(cardID(Self.t1, words))"]
+        XCTAssertTrue(card.waitForExistence(timeout: 30), "the card is in the thread after the restart")
+        XCTAssertFalse(again.staticTexts["thread.device.note.\(cardID(Self.t1, words))"].exists, "not recorded as sent")
+        reach(again, card).tap()
+        waitForThread(again, to: "arun@renderfarm.example")
+        XCTAssertTrue(waitForNote(again, Self.maybeSent, timeout: 5), "note: \(noteText(again))")
+        XCTAssertTrue(again.buttons["mail.reply.send"].isEnabled)
+        shot("mailreply-caution-after-restart")
+
+        let after = try await googleLog()
+        XCTAssertEqual(count(after, "drafts"), count(before, "drafts"), "opening the sheet again makes no draft")
+        XCTAssertEqual(count(after, "sends"), count(before, "sends"), "and asks for no send")
+        XCTAssertEqual(count(after, "sent"), count(before, "sent"))
+        XCTAssertEqual(count(after, "direct_sends"), 0)
+    }
+
     // MARK: (5) Also to the others
 
     func testReplyAllCarriesTheOthers() async throws {
@@ -418,6 +465,7 @@ final class MailReplyTests: XCTestCase {
         try await post(server.appending(path: "api/dev/reset"), #"{"seed":"design"}"#, bearer: "dev")
         try await post(google.appending(path: "__reset"), "{}")
         let token = try await standinToken()
+        lent = token
 
         let app = XCUIApplication()
         app.launchArguments = ["-ACEBaseURL", server.absoluteString, "-ACENow", Self.now, "-ACENoCalendar",
@@ -425,6 +473,19 @@ final class MailReplyTests: XCTestCase {
         app.launch()
         XCTAssertTrue(element(app, "screen.thread").waitForExistence(timeout: 20))
         XCTAssertTrue(composer(app).waitForExistence(timeout: 10))
+        return app
+    }
+
+    /// A second launch in the same test: Thread on the server again with the token of the first launch. Nothing is
+    /// reset (not the server's seed, not the stand-in, and there is no `-ACEMailSentReset`), so the thread, the
+    /// stand-in's log and what the app stored on the device are as the first launch left them.
+    private func relaunchLive() throws -> XCUIApplication {
+        let token = try XCTUnwrap(lent, "no live launch before this one")
+        let app = XCUIApplication()
+        app.launchArguments = ["-ACEBaseURL", server.absoluteString, "-ACENow", Self.now, "-ACENoCalendar",
+                               "-ACEMailAccessToken", token, "-ACEScreen", "thread"]
+        app.launch()
+        XCTAssertTrue(element(app, "screen.thread").waitForExistence(timeout: 20))
         return app
     }
 

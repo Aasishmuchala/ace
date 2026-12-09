@@ -262,10 +262,14 @@ struct BlockRowsView: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 if index > 0 { CardDivider() }
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    // The same priority as the value: the stack then serves the less flexible of the two first, so a
+                    // short label keeps its width and a long value is cut, and a long label still wraps beside a
+                    // short value. With the value alone on priority 1 a long value squeezed "Says" to one letter a line.
                     Text(verbatim: row.label)
                         .textStyle(ACEType.listRow)
                         .foregroundStyle(ACEColor.assistantText)
                         .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
                     Spacer(minLength: 0)
                     if let value = row.value {
                         Text(verbatim: value)

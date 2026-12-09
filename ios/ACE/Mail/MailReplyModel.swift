@@ -47,8 +47,13 @@ import Observation
 ///   nothing.
 /// - If that later Try again ends with any other code (the ticket ran out, sending was switched off, Gmail refused),
 ///   nobody knows whether the first try went out. The sheet then ends with the server's sentence and
-///   `maybeSentSentence`, offers Open Gmail, and the card's next sheet in this app run opens with the same caution
-///   above its buttons, so he looks in Sent before a second mail can leave.
+///   `maybeSentSentence`, offers Open Gmail, and the card's next sheet opens with the same caution above its buttons,
+///   so he looks in Sent before a second mail can leave.
+/// - That doubt is kept between app runs (`MailSentStore`, the unsure list). The card's id goes on the list just
+///   before `mailSend` is called and comes off only when an answer settles it: success and `mail_gone` after an
+///   unknown outcome move it to the sent list; an answer that says this draft was not sent takes it off, unless an
+///   earlier try is still in doubt. So when ACE is closed before the answer comes, or after "Not sure it went.", the
+///   card's next sheet opens with the caution as well.
 /// - Every error of a mail route goes to `AppModel.mailRouteFailed` (which tells the Gmail session only for
 ///   `mail_auth`); the sheet itself offers no reconnect.
 @MainActor
@@ -117,7 +122,8 @@ final class MailReplyModel {
     @ObservationIgnored private var didStartLoading = false
     /// A send of this model's draft ended with an unknown outcome (`unsure`, or `mail_unreachable`).
     @ObservationIgnored private var outcomeUnknown = false
-    /// An earlier model of this card ended while nobody knew whether its mail went out: `ready` shows the caution.
+    /// A send from this card is still in doubt (it ended unsettled, or ACE was closed before its answer): `ready`
+    /// shows the caution.
     @ObservationIgnored private let cautioned: Bool
 
     private let api: any ACEAPI
@@ -127,8 +133,6 @@ final class MailReplyModel {
     private static var kept: [String: MailReplyModel] = [:]
     /// The locked text of a card whose model ended, by button id, for the next model of that card (memory only).
     private static var lastText: [String: String] = [:]
-    /// The cards whose model ended while a send of unknown outcome was open, by button id (memory only).
-    private static var maybeSent: Set<String> = []
 
     /// The model for a card: the kept one when a draft was already asked for from this card, else a new one.
     static func forCard(action: MailReplyAction, buttonID: String?, app: AppModel) -> MailReplyModel {
@@ -143,7 +147,7 @@ final class MailReplyModel {
         self.app = app
         let start = buttonID.flatMap { Self.lastText[$0] } ?? action.body
         storedBody = String(start.prefix(Self.bodyLimit))
-        cautioned = buttonID.map { Self.maybeSent.contains($0) } ?? false
+        cautioned = buttonID.map { MailSentStore.isUnsure($0) } ?? false
     }
 
     // MARK: What the sheet reads
@@ -297,6 +301,8 @@ final class MailReplyModel {
     /// One `mailSend` of a draft this model made. The only call of `mailSend` in the app.
     private func sendDraft(_ draft: MailDraft) async {
         guard phase == .sending(draft) else { return }
+        // In doubt from here until an answer settles it, also if ACE is closed before the answer comes.
+        if let buttonID { MailSentStore.markUnsure(buttonID) }
         do {
             try await api.mailSend(draftID: draft.draftID, ticket: draft.ticket)
         } catch {
@@ -306,6 +312,7 @@ final class MailReplyModel {
                 phase = .unsure(draft)
             } else if Self.repeatCodes.contains(failure.code) {
                 if failure.code == MailErrorCode.unreachable { outcomeUnknown = true }
+                settleNotSent()
                 phase = .sendFailed(draft, failure.message)
             } else if failure.code == MailErrorCode.gone, outcomeUnknown {
                 // An earlier send of this same draft reached Gmail: the mail went out.
@@ -313,6 +320,7 @@ final class MailReplyModel {
                 release(keepText: false)
                 phase = .ended(failure.message, openGmail: false)
             } else {
+                settleNotSent()
                 end(failure, maybeSent: outcomeUnknown)
             }
             await app.mailRouteFailed(error)
@@ -329,9 +337,16 @@ final class MailReplyModel {
     /// model shows the caution too.
     private func end(_ failure: ACEAPIError, maybeSent: Bool = false) {
         release(keepText: true)
-        if maybeSent, let buttonID { Self.maybeSent.insert(buttonID) }
+        if maybeSent, let buttonID { MailSentStore.markUnsure(buttonID) }
         let sentence = maybeSent ? "\(failure.message) \(Self.maybeSentSentence)" : failure.message
         phase = .ended(sentence, openGmail: maybeSent || failure.code == MailErrorCode.cannotReply)
+    }
+
+    /// The server answered that this draft was not sent. The card is no longer in doubt, unless an earlier try still
+    /// is: one of this model's sends had no known outcome, or the card was already in doubt when this sheet opened.
+    private func settleNotSent() {
+        guard !outcomeUnknown, !cautioned, let buttonID else { return }
+        MailSentStore.clearUnsure(buttonID)
     }
 
     /// Lets go of this model for its card (on `sent` and `ended`), so the card's next tap starts a fresh one; with

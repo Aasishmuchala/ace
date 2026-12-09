@@ -744,12 +744,12 @@ Tests added with no defect behind them:
 ### 4. A mail leaves only through the sheet's Send: one tap, one draft, one send, the text on screen; no model tool, op, voice command, intent, retry or background path reaches `mail/send`: **holds**
 
 - Phone (read): `mailSend` is called in one place, the private `sendDraft` of the sheet's model
-  (`ios/ACE/Mail/MailReplyModel.swift:298-301`). It is reached from `makeDraft` with the draft just made for a tap on
-  Send (`:272-292`) and from `send()` for "Try again" on a draft this model holds (`:227-239`); every entry starts
+  (`ios/ACE/Mail/MailReplyModel.swift:302-307`). It is reached from `makeDraft` with the draft just made for a tap on
+  Send (`:276-296`) and from `send()` for "Try again" on a draft this model holds (`:231-243`); every entry starts
   with a guard on the phase, and the phase is set before the first `await`. `send()` and `save()` are called only by
   the sheet's two buttons (`ios/ACE/Mail/MailReplySheet.swift:187-188`), and the model is made only by the sheet
   (`MailReplySheet.swift:18`). A tap on the card only opens the sheet (`ios/ACE/App/AppModel.swift:239-242`). The text
-  sent is the editor's text, locked when he taps (`MailReplyModel.swift:266-276`).
+  sent is the editor's text, locked when he taps (`MailReplyModel.swift:270-280`).
 - Phone (read), the other ways in: a reply card is not a voice button (`ios/ACEKit/Sources/ACEKit/Button.swift:86-89`,
   checked at `ios/ACE/Screens/Voice/VoiceModeModel.swift:194`); `ActionRunner` hands a `mailReply` back and makes no
   call (`ios/ACEKit/Sources/ACEKit/ActionRunner.swift:81-82,104-105`); the intents call `action` and `state` only and
@@ -757,11 +757,11 @@ Tests added with no defect behind them:
   `open` and `shortcut`; there is no background task. A failed send is never repeated by the app or the server: "Try
   again" is his tap and sends the same draft with the same ticket.
 - Test: `MailReplyModelTests` (11 tests, `39eca1f`): two taps while the draft call is held make one draft and one send
-  (`:163`); Send then Save, the same (`:205`); with sending off there is no send; Try again after `busy`, unreachable
-  and `auth` repeats the same draft id and ticket four times and makes no second draft (`:236`); an unknown outcome
-  followed by `mail_gone` records the card as sent (`:271`); the sheet closed and opened again during a send is the
-  same model, with no second read, draft or send (`:320`); `mail_blocked` and `mail_cannot_reply` offer no Try again
-  (`:362`, build-log note 36). With `await Task.yield()` planted before the phase change in `send()`, the first two
+  (`:183`); Send then Save, the same (`:225`); with sending off there is no send; Try again after `busy`, unreachable
+  and `auth` repeats the same draft id and ticket four times and makes no second draft (`:256`); an unknown outcome
+  followed by `mail_gone` records the card as sent (`:291`); the sheet closed and opened again during a send is the
+  same model, with no second read, draft or send (`:344`); `mail_blocked` and `mail_cannot_reply` offer no Try again
+  (`:521`, build-log note 36). With `await Task.yield()` planted before the phase change in `send()`, the first two
   fail with two drafts and two sends.
 - Where that test lives (point 11 of the brief): the app has no unit-test target, so the package's tests compile the
   two app files through symbolic links (`ios/ACEKit/Tests/ACEKitTests/AppSources/`) beside a stub `AppModel`. The
@@ -777,8 +777,14 @@ Tests added with no defect behind them:
   of its tests fail) and `server/test/mail/routes.test.ts:68,173` (two send calls send one mail; `ACE_MAIL_SEND=off`
   answers `mail_send_off` before any Gmail call). Run here: thread, draft, send on the stand-in gives 1 draft and 1
   mail sent.
-- Notes. The draft is sent as Gmail holds it: the ticket is bound to the draft's id, not its text (O30). After the app
-  is closed during a send, the card is live again with no caution (O23). One real send is P25.
+- Notes. The draft is sent as Gmail holds it: the ticket is bound to the draft's id, not its text (O30). When this
+  review was written, a card was live again with no caution after the app was closed during a send (O23). Fixed in
+  `911c0bd`: the card's id is kept on the device (`ace.mail.unsure`) from just before `mailSend` is called until an
+  answer settles it, and a card on that list opens its sheet with the caution, also after a restart
+  (`ios/ACE/Mail/MailReplyModel.swift:150,302-332,345-350`, `ios/ACE/Mail/MailSentStore.swift:35-55`). The fix adds
+  no call of `mailSend` and no state. Test: six more tests in `MailReplyModelTests.swift:385-516`; the two restart
+  cases fail on the code before the fix. One UI test, `ios/ACEUITests/MailReplyTests.swift:275`, was written and
+  compiled but not run here (`6efb390`). One real send is P25.
 
 ### 5. A repeated or forged `send` cannot send twice, send another user's draft, or send a draft ACE did not make: **holds**
 
@@ -893,19 +899,25 @@ Tests added with no defect behind them:
 ### 10. Release builds read no launch argument and contain no stand-in address: **holds**
 
 - Read: every switch of Stage 8 is parsed inside `#if DEBUG`: `-ACEMailAccessToken`
-  (`ios/ACE/App/LaunchOptions.swift:64-66`), `-ACEMailSentReset` (`ios/ACE/Mail/MailSentStore.swift:35-39`),
+  (`ios/ACE/App/LaunchOptions.swift:64-66`), `-ACEMailSentReset` (`ios/ACE/Mail/MailSentStore.swift:67-72`),
   `-ACEGoogleBaseURL` and `-ACEGoogleClientID` (`ios/ACE/Mail/MailSession.swift:21-28`), `-ACEGoogleKeychainReset`
   (`MailSession.swift:33-35,85-87`), `-ACEDeviceGmailApp` (`ios/ACE/Device/FakeDevice.swift:1,26`), `-ACEShareSeed`
   and `-ACEShareChatSeed` (`ios/ACE/Intents/AppHooks.swift:174-191`), `-ACEDeviceWrittenReset`
   (`ios/ACE/Device/DeviceWrittenStore.swift:13-16`). The Release branch of `LaunchOptions.current` empties the
   launch-argument domain first and parses an empty list (`LaunchOptions.swift:36-43`); the drop replaces the whole
-  domain, so it covers the new keys `ace.mail.sent` and `ace.device.written` like any other (Stage 7's fix 1).
+  domain, so it covers the new keys `ace.mail.sent`, `ace.mail.unsure` (O23's fix) and `ace.device.written` like any
+  other (Stage 7's fix 1).
 - Test: a Release build for the simulator, made after fix 1 (`** BUILD SUCCEEDED **`). `strings` on the app binary
   finds none of the nine names above (the Info.plist key `ACEGoogleClientID` is there, with no dash), no `4399` and no
   `4391`. No object file of the app or of either extension imports `NSProcessInfo`. The loopback strings left are the
   ones Stage 7 listed: the fallback address of O21, the ChatGPT sign-in's own loopback redirect, and
   `http://localhost:9999` inside the Supabase library. The Release Info.plist has no `NSAppTransportSecurity`
   exception and one URL scheme, `ace`.
+- After O23's fix (`911c0bd`, two app files) the Release build was not made again. Read: the fix names no new
+  switch, and its one line about a launch argument is inside the `#if DEBUG` block that was there
+  (`MailSentStore.swift:67-72`); `MailReplyModel.swift` reads no launch argument. Test: `MailSentStore.swift` compiled
+  alone with `swiftc -O` and no `DEBUG` gives an object with no `ACEMailSentReset` string and no `NSProcessInfo`
+  symbol (the key `ace.mail.unsure` is in it); compiled with `-D DEBUG`, both are there.
 - The archive that goes on his phone gets the same search (P27).
 
 ### 11. Nothing of the mailbox is stored by ACE: **holds**
@@ -916,13 +928,14 @@ Tests added with no defect behind them:
   the reply text the model wrote and the thread's id (Decision 34). A shared turn stores his words and the note line
   `[Shared: {masked title}, {n} lines]`, never the text (`server/lib/mail/shared.ts:80-81`, `relay.ts:274,328`). The
   mail routes store nothing.
-- Phone (read): `UserDefaults` gains two keys: `ace.mail.sent`, the button ids of sent cards, which hold Gmail thread
-  ids and a hash (`ios/ACE/Mail/MailSentStore.swift:11-24`, the last 200), and `ace.device.written`. The Keychain
-  holds the Google record. The thread the sheet shows (`to`, `others`, `subject`) and the draft's id and ticket are in
-  memory only (`ios/ACE/Mail/MailReplyModel.swift:127-131`). The app writes no file but the widget's snapshot and the
-  inbox line it puts back after a failed shared turn; the pasteboard is used only for the connector key of Stage 6
-  (`ios/ACE/Settings/ConnectorSection.swift:142`); the Debug-only log lines of Stage 7 are unchanged and none is in
-  the mail code.
+- Phone (read): `UserDefaults` gains three keys: `ace.mail.sent`, the button ids of sent cards, which hold Gmail
+  thread ids and a hash (`ios/ACE/Mail/MailSentStore.swift:16-33`, the last 200); `ace.mail.unsure` (O23's fix,
+  `911c0bd`), the same ids for cards with a send that no answer settled (`MailSentStore.swift:18-55`, the last 50);
+  and `ace.device.written`. The Keychain holds the Google record. The thread the sheet shows (`to`, `others`,
+  `subject`) and the draft's id and ticket are in memory only (`ios/ACE/Mail/MailReplyModel.swift:133-135`). The app
+  writes no file but the widget's snapshot and the inbox line it puts back after a failed shared turn; the pasteboard
+  is used only for the connector key of Stage 6 (`ios/ACE/Settings/ConnectorSection.swift:142`); the Debug-only log
+  lines of Stage 7 are unchanged and none is in the mail code.
 - Test (run here): after the walk on the local server, the stored messages and the state hold no address and no number
   from a mail.
 - The Keychain item (point 10 of the brief, read): one generic-password item, `com.aasish.ace.google` / `gmail`, not
@@ -941,8 +954,8 @@ Tests added with no defect behind them:
 | 24 | Read, `ios/ACE/Device/DevicePerformer.swift:165-175` and `ios/ACE/Device/SystemDevice.swift:75-83,103-110`: where Apple Mail can send, its composer comes first, and `composeMail` answers true once the composer is on screen, so closing it does not fall through to the Gmail app. It answers false only when there is no window to present on; then the Gmail link and `mailto` are tried. With no composer the Gmail link is opened, `mailto` only when iOS says no app took that link, and then the sentence. The `mailto` step alone has no test (the fake opens `mailto` whenever it is not in deny mode): P28. |
 | 29, 35 | Statement 10: the loopback strings left in the Release binary are explained there. |
 | 33 | Read (statement 6): by design. Changing it means a rule in 4.21 for "the last message is his own" that picks the last message of someone else, and a `basis` that follows two messages. Left as it is; the sheet shows the address. |
-| 34 | O23. The cost is one stored list and about 25 lines in two files. Recommended before his first real send. |
-| 36 | Covered by a test now (`ios/ACEKit/Tests/ACEKitTests/MailReplyModelTests.swift:362`). Read: both codes end the sheet with their sentence and no Try again; `mail_cannot_reply` offers Open Gmail (`ios/ACE/Mail/MailReplyModel.swift:330-334`). |
+| 34 | O23, fixed in `911c0bd`: the doubt about a send is kept on the device, so the caution survives a restart. The model held for a card and the text he locked are still in memory only: after a restart the sheet starts from the card's text. |
+| 36 | Covered by a test now (`ios/ACEKit/Tests/ACEKitTests/MailReplyModelTests.swift:521`). Read: both codes end the sheet with their sentence and no Try again; `mail_cannot_reply` offers Open Gmail (`ios/ACE/Mail/MailReplyModel.swift:338-343`). |
 | 38 | O27. The cost is a `tries` count on the inbox line and one sentence in Thread. |
 | 41 | Weighed and kept. The other choice is to leave the entry in the file until its turn is confirmed. Then a turn that got through but whose answer was lost is sent again and files its items twice, and the chat text stays on disk longer. Losing a chat he can share again is the smaller harm. |
 | 39, 40, 42 | Read; nothing to change in a review. |
@@ -985,12 +998,13 @@ Tests added with no defect behind them:
 
 ### Open findings (Stage 8)
 
-Not fixed here: each changes a contract shape or the plan, or needs a decision.
+Not fixed here: each changes a contract shape or the plan, or needs a decision. O23 was fixed after this review was
+merged, at the orchestrator's word; its row says how.
 
 | # | Severity | Where | What goes wrong | Proposed fix | Who decides |
 |---|---|---|---|---|---|
-| O23 | Medium | `ios/ACE/Mail/MailReplyModel.swift:127-131,298-316` | What the sheet's model remembers about a send is in memory only (note 34): the model held for its card, the text he locked, and the caution after a send with no answer. If ACE is closed or stopped between his tap on Send and the answer, or after "Not sure it went", the card is live again on the next start with nothing said. A tap opens a fresh sheet and makes a new draft, and Send then sends a second mail though the first may have gone. The server cannot tell: it is a new draft with a new ticket. A weak network is when he closes the app. | Keep a second list beside `ace.mail.sent`, for example `ace.mail.unsure` (button ids, the last 50). Write the id just before `mailSend` is called; take it out on an answer that says the draft was not sent; move it to `ace.mail.sent` on success and on `mail_gone`; leave it on the outcomes the model already calls unknown (`MailReplyModel.swift:357`). A card on the list opens its sheet with the caution and "Open Gmail". About 25 lines in `MailSentStore.swift` and `MailReplyModel.swift`, three cases in `MailReplyModelTests`, one line in 4.26; `-ACEMailSentReset` clears both lists. | Orchestrator; best before his first real send |
-| O24 | Low | `ios/ACE/Mail/MailSentStore.swift:14-24`, `ios/ACE/Screens/Thread/MessageViews.swift:340-341,349-357` | "Sent." is kept by button id alone, and the id is `mail:reply:{thread_id}:{hash of the text}`. A later card for the same thread with the same words (a second "Thanks, received.") is drawn off with "Sent." though it was never sent. Nothing is sent wrongly; he cannot send that reply from ACE. | Keep the message id with the button id, as `ace.device.written` does. Changes 4.26. | Orchestrator |
+| O23 | Medium; fixed in `911c0bd` | `ios/ACE/Mail/MailReplyModel.swift:150,302-332,345-350`, `ios/ACE/Mail/MailSentStore.swift:18-19,35-55,67-72` | As reviewed: what the sheet's model remembered about a send was in memory only (note 34). If ACE was closed or stopped between his tap on Send and the answer, or after "Not sure it went", the card was live again on the next start with nothing said. A tap opened a fresh sheet and made a new draft, and Send then sent a second mail though the first may have gone. The server cannot tell: it is a new draft with a new ticket. | Fixed as proposed. A second list beside `ace.mail.sent`, `ace.mail.unsure` (button ids, the last 50). The id is written just before `mailSend` is called. Success, and `mail_gone` after an unknown outcome, move it to `ace.mail.sent`. An answer that says the draft was not sent takes it off, unless an earlier try of that card is still in doubt. No answer and `mail_unreachable` leave it. A card on the list opens its sheet as a cautioned card already did within one app run: "An earlier try may have gone out. Check Sent in Gmail before sending again." above its buttons, with Send still possible; "Open Gmail" is offered where it was, on the ended sheet. `-ACEMailSentReset` (Debug only) clears both lists. Tests: `MailReplyModelTests.swift:385-516`, and one UI test, `ios/ACEUITests/MailReplyTests.swift:275` (`6efb390`), compiled and not run here. Still in memory only: the model held for a card and the text he locked. | Done. The orchestrator runs the UI test; 4.26 needs the PLAN PATCH under Hand-offs |
+| O24 | Low | `ios/ACE/Mail/MailSentStore.swift:21-33`, `ios/ACE/Screens/Thread/MessageViews.swift:340-341,349-357` | "Sent." is kept by button id alone, and the id is `mail:reply:{thread_id}:{hash of the text}`. A later card for the same thread with the same words (a second "Thanks, received.") is drawn off with "Sent." though it was never sent. Nothing is sent wrongly; he cannot send that reply from ACE. | Keep the message id with the button id, as `ace.device.written` does. Changes 4.26. | Orchestrator |
 | O25 | Low | `server/lib/assistant/prompt.ts:204-244`, `server/lib/assistant/live.ts:363-378` | The fence lasts for the turn that read outside text (notes 11 and 16). Two things outlive it. The assistant's reply, written from the masked mail or chat, is stored and replayed in later turns as ACE's own earlier words. And an item filed in that turn carries a title written from that text and stands in the state of every later turn. Later turns are not outside, so the change tools, the desk and the device card are open, and only the prompt stands between a sentence planted in a mail and a changed list. The replay patch `21c3e89` stops forged tags and drops the shared title; it does not judge words. No later turn can send a mail: that needs the sheet and his tap, and the recipient is the thread's own. | One decision with O4 and O16, for the desk, mail and shared text together: either replay the reply of an outside turn as a short placeholder ("[An answer about mail.]"), or keep the fence for the next turn as well. Both cost "remind me about that" right after a mail answer. | The owner |
 | O26 | Low | `ios/ACEKit/Sources/ACEKit/ShareInbox.swift:135-160`, `ios/ACE/Intents/AppHooks.swift:42-49,152-170` | A chat he let ACE read waits in `inbox.jsonl` in the App Group until a signed-in ACE loads. The 7-day limit is applied only then (the plan's T62 block says "on drain"), so a chat shared and not followed by an open of ACE stays in the file, and in the phone's backups, for as long as that lasts. Signing out removes the widget's snapshot and leaves the inbox. | Drop shared entries older than 7 days on every append as well, and drop the shared entries (not the plain items) when he signs out. About 15 lines in `ShareInbox.swift` and `AppHooks.swift`, two package tests, one line in 4.26. | Orchestrator |
 | O27 | Note | `ios/ACE/Intents/AppHooks.swift:102-112` | A shared turn that fails is put back and tried on every load for 7 days (note 38); his bubble appears and goes each time. A turn the server finished but whose answer did not arrive also counts as failed, so the next load sends the chat again and files its items a second time. Nothing leaves that he did not share. | A `tries` count on the inbox line. After the third failure drop the entry and say in Thread "ACE could not read the chat you shared. Share it again." Changes the inbox line of 4.26. | Orchestrator |
@@ -1013,6 +1027,13 @@ Files other builders hold; nothing was changed in them. The plan lines are for t
   No existing vector changes; the new ones are in `server/test/mail/mask.test.ts:183` on.
 - PLAN PATCH: 4.26, the phone's client: "The app never follows a redirect from the ACE server. A 3xx answer is an
   error with the code `server_error` and its status."
+- PLAN PATCH: 4.26, the reply sheet, after the sentence on `ace.mail.sent` (O23's fix): "A card with a send whose
+  outcome is not known is remembered by its button id as well (UserDefaults `ace.mail.unsure`, the last 50). The id
+  is written just before the send is asked for. Success, and `mail_gone` after an unknown outcome, move it to
+  `ace.mail.sent`. An answer that says the draft was not sent takes it out, unless an earlier try of that card is
+  still in doubt. No answer and `mail_unreachable` leave it. A card on the list opens its sheet with 'An earlier try
+  may have gone out. Check Sent in Gmail before sending again.' above its buttons, also after ACE was closed.
+  `-ACEMailSentReset` (Debug only) clears both lists."
 - PLAN PATCH: KIT-OK now compiles two app files, `ios/ACE/Mail/MailReplyModel.swift` and
   `ios/ACE/Mail/MailSentStore.swift`, through symbolic links in `ios/ACEKit/Tests/ACEKitTests/AppSources/`. A change
   to what they need from `AppModel` has to be followed in the stub at the top of `MailReplyModelTests.swift`.
@@ -1040,16 +1061,20 @@ Files other builders hold; nothing was changed in them. The plan lines are for t
 | `cd server && pnpm tsc --noEmit` | exit 0 |
 | `cd server && pnpm next build` | `Compiled successfully`, 24 API routes listed (the three under `/api/mail` among them), exit 0 |
 | `sh scripts/sync-fixtures.sh && swift test --package-path ios/ACEKit` | `Test run with 490 tests in 35 suites passed` and `Executed 75 tests, with 0 failures` (12 of the 490 are new: 1 in `LiveAPITests`, 11 in `MailReplyModelTests`) |
-| `cd ios && xcodegen generate --quiet && xcodebuild build -project ACE.xcodeproj -scheme ACE -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO` | `** BUILD SUCCEEDED **`, made after fix 1; no file the app is built from changed after it (`git diff --stat 5b81395 HEAD -- ios/ACE ios/ACEKit/Sources ios/ACEShare ios/ACEWidgets ios/project.yml ios/Config` is empty). No simulator was booted. |
+| The same, after O23's fix (`911c0bd`) | `Test run with 496 tests in 35 suites passed` and `Executed 75 tests, with 0 failures` (6 more in `MailReplyModelTests`) |
+| `cd ios && xcodegen generate --quiet && xcodebuild build-for-testing -project ACE.xcodeproj -scheme ACE -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO`, after `6efb390` | `** TEST BUILD SUCCEEDED **` (the app and the UI tests compile; nothing was run) |
+| `cd ios && xcodegen generate --quiet && xcodebuild build -project ACE.xcodeproj -scheme ACE -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO` | `** BUILD SUCCEEDED **`, made after fix 1; no file the app is built from changed between it and the review's commit (`git diff --stat 5b81395 855e91f -- ios/ACE ios/ACEKit/Sources ios/ACEShare ios/ACEWidgets ios/project.yml ios/Config` is empty). O23's fix came later and the build was not made again (statement 10). No simulator was booted. |
+| `swiftc -O -parse-as-library -target arm64-apple-macos14 -emit-object ios/ACE/Mail/MailSentStore.swift`, then `strings -a` and `nm -u` on the object; the same with `-D DEBUG -Onone` (after `911c0bd`) | Without `DEBUG`: no `ACEMailSentReset`, no `NSProcessInfo`; `ace.mail.unsure` is there. With `DEBUG`: both are there. |
 | `strings -a -arch all` on the Release app; `nm -u -arch arm64` on the two extension binaries and on the app's object files | Statements 9 and 10. |
 | Two local listeners and a small program using the real `LiveAPI` (fix 1) | Before: the second listener received `x-ace-mail` and the body, not the bearer. After: it received nothing and the call ended as `server_error` with the 3xx status. |
 | `PORT=4399 node scripts/google-standin.mjs` and `ACE_PORT=4173 ACE_GMAIL_BASE=http://127.0.0.1:4399 sh scripts/dev.sh`, then `curl` | The walks of statements 2, 4, 5, 6 and 7. Stand-in counts at the end of the reply walk: 1 draft, 1 mail sent, `direct_sends` 0, `forbidden_calls` 0, `token_in_url` 0. Both stopped by port afterwards; the token file was deleted. |
-| The new tests against the old code | Fix 1: `redirectRefused` fails (two hosts reached). Fix 2: 24 mask cases fail. Fix 3: with one run held for 400 ms the old checks fail. `MailReplyModelTests`: with `await Task.yield()` planted in `send()`, `doubleTap` and `sendThenSave` fail. `f815da6`: fails with a fifteenth tool planted. `7a33d07`: two tests fail with a second caller of `sendDraft` planted. Each planted change was taken out again. |
+| The new tests against the old code | Fix 1: `redirectRefused` fails (two hosts reached). Fix 2: 24 mask cases fail. Fix 3: with one run held for 400 ms the old checks fail. `MailReplyModelTests`: with `await Task.yield()` planted in `send()`, `doubleTap` and `sendThenSave` fail. `f815da6`: fails with a fifteenth tool planted. `7a33d07`: two tests fail with a second caller of `sendDraft` planted. Each planted change was taken out again. O23: with the two app files as they were before `911c0bd` (and the new names `isUnsure`, `markUnsure`, `unsureKey` and `unsure` supplied by a file that does nothing, removed again), `unsureThenRelaunched` and `closedDuringSend` fail: nothing is on the device and the next sheet has no caution. |
 
 Seen once: `server/test/store/contract.test.ts` ("can run twice on the same user and store") failed in one full run
 while the Mac was busy, passed alone and in every full run after it. Its cause was not looked into.
 
-The UI suite was not run here, and no UI test was added. The orchestrator runs UI-ALL. Fix 1 is under every call of
+The UI suite was not run here. One UI test was added with O23's fix (`MailReplyTests.testCautionSurvivesClosingACE`,
+`6efb390`); it was compiled and not run. The orchestrator runs UI-ALL. Fix 1 is under every call of
 every class that talks to the local server (the ones that read `TEST_RUNNER_ACE_LIVE_URL`: `LiveLocalTests`,
 `MailReplyTests`, `MailConnectTests`, `ShareChatTests`, `DeviceNoteTests`, `ChatGPTTests`, `ControlsTests`,
 `VoiceModeTests`, `StageSevenTests`, and T71's `StageEightTests`); the local server answered no redirect in the walks
