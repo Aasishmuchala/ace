@@ -1,7 +1,8 @@
 # Setting up ACE on your iPhone
 
-About 15 minutes, once. Do the steps in this order. Each step says what you will see, what to do if it does not work,
-and what to tell the orchestrator afterwards.
+About 15 minutes for steps 1 to 6, once, and about 10 more for Gmail and WhatsApp (steps 7 and 8). Do the steps in
+this order. Each step says what you will see, what to do if it does not work, and what to tell the orchestrator
+afterwards.
 
 Two rules for every step:
 
@@ -163,7 +164,8 @@ Good to know:
 - The Calendar question says ACE reads meeting times. ACE also adds a calendar block, but only when you tap **Add to
   calendar** on a card (or say those words in Talk).
 - ACE never sends a mail or a message itself. For Mail, Messages, WhatsApp, a call or Maps, it opens the other app with
-  everything filled in, and you press send yourself.
+  everything filled in, and you press send yourself. The one exception is a Gmail reply (step 7): it leaves from ACE,
+  and only when you tap **Send** on the reply you have read.
 
 If it does not work:
 
@@ -358,7 +360,8 @@ What works, and what cannot, said first:
 4. In the share sheet tap **ACE** (if it is not in the row, tap **More** and switch ACE on).
 5. ACE's sheet shows the chat's name, "(count) messages, last on (day)" and "ACE reads the last (n) messages and files
    what needs you. Numbers, emails and links are hidden from the assistant." Tap **Let ACE read it**.
-6. It says **Saved. ACE reads it the next time you open it.** Tap **Done**.
+6. It says **Saved. ACE reads it the next time you open it.** Tap **Done**. The chat waits on the iPhone until then,
+   so open ACE soon after sharing.
 7. Open ACE. Thread shows your line "Read this chat and file what needs me." with "[Shared: (name), (n) lines]" under
    it, and ACE files what needs you (in Later). The chat itself is not stored by ACE; it is deleted from the iPhone's
    hand-over file once ACE has read it.

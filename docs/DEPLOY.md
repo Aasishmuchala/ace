@@ -76,6 +76,13 @@ Order of the release (T54), from a clean tree (`git status --porcelain server` p
 5. With `B=https://ace-inky-six.vercel.app`, never signing in and never sending a real token: `curl -s $B/api/health` holds `"store":"supabase"`, `"access":"session"`, `"assistant":"none"`; `$B/api/state` answers 401; `POST $B/api/assistant/turn` with no session answers 401; `POST $B/api/dev/reset` answers 404; `$B/api/cron/brief` with the ops secret answers 503; `POST $B/api/assistant/turn/continue` with the bearer `dev` answers 401. The dated result lines go under this list.
 6. Then the owner follows `docs/SETUP.md` (T55). The orchestrator counts the rows of `auth.users` before his step 2 (no account) and after it (exactly one confirmed), counts only, never an address.
 
+Results (T54, run by the orchestrator):
+
+- 2026-12-09 10:17 IST: `0006_single_owner` applied through the orchestrator's Supabase connection (six migrations listed). The two triggers `ace_single_owner_confirm` and `ace_single_owner_insert` are enabled; `has_function_privilege` for `anon`, `authenticated` and `public` is f, f, f; owners 0, users 0, tables 10, policies 5, tables without row-level security 0. The security advisors show only the known note about the five server-only tables that have no policy. In one transaction that was rolled back: two sign-ups pass, the first confirmation passes, a second confirmation and a third sign-up are refused with `ace: this app already has its owner`, a self-test address passes; afterwards users 0.
+- 2026-12-09 10:18 IST: `ACE_TURN_SECRET` added to Production as a sensitive value, generated and piped straight in; never displayed or written to a file.
+- 2026-12-09 12:02 IST: published from `main` at `622286c` (`vercel deploy --prod --scope sthyra1` in `server/`, exit 0). `vercel env ls production --scope sthyra1` lists `ACE_ASSISTANT`, `ACE_MODEL`, `ACE_STORE`, `ACE_TURN_SECRET`, `APNS_BUNDLE_ID`, `CRON_SECRET`, `DESK_ALLOWED_HOSTS`, `DESK_KEY_SECRET`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_URL`.
+- 2026-12-09 12:03 IST, with no sign-in and no real token: `/api/health` answers `{"ok":true,"store":"supabase","assistant":"none","access":"session","mail":"ready","version":"0.1.0"}`; `GET /api/state` 401; `POST /api/assistant/turn` with no session 401; `POST /api/dev/reset` 404; `GET /api/cron/brief` with the ops secret 503; `POST /api/assistant/turn/continue` with the bearer `dev` 401.
+
 ## Gmail and shared chats (Stage 8)
 
 No Google secret exists on the server, and none is ever added. His Google client is an iOS client, which has no
@@ -106,6 +113,13 @@ text (a WhatsApp chat he lets ACE read) arrives as `shared` on `POST /api/assist
 
 The release and its checks are T73 (STAGE8): `curl -s $B/api/health` holds `"mail":"ready"` (or `"drafts"`), and the
 three mail routes with no session answer 401. Its dated result lines go under this paragraph.
+
+The address in the app's build (`ACE_BASE_URL`) must answer itself: `curl -s -o /dev/null -w '%{http_code}\n' <address>/api/health` prints `200`. The app does not follow redirects (CONTRACT 4.26), so an address that answers 301, 307 or 308 (a bare domain that forwards to `www`, `http` in place of `https`) fails on every call.
+
+Results (T73, run by the orchestrator, the same deploy as T54's above):
+
+- 2026-12-09 12:02 IST: `ACE_GMAIL_BASE` is not listed in Production; `ACE_MAIL_SEND` is unset (Send is on).
+- 2026-12-09 12:03 IST: `/api/health` holds `"mail":"ready"` and answers 200 with no redirect; `POST /api/mail/thread`, `/api/mail/draft` and `/api/mail/send` with no session answer 401, 401, 401; `POST /api/mail/send` with the bearer `dev` and a made-up `x-ace-mail` answers 401.
 
 ## Checks
 
