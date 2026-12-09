@@ -129,10 +129,12 @@ struct MailReplyModelTests {
                                         body: "Thursday works.", others: 1, send: true)
     static let firstDraft = MailDraft(draftID: "r-1", ticket: "v1.1.ticket1")
 
-    /// Every test starts with no card recorded as sent, whatever an earlier run left behind.
+    /// Every test starts with no card recorded as sent or in doubt, whatever an earlier run left behind.
     init() {
         UserDefaults.standard.removeObject(forKey: MailSentStore.key)
+        UserDefaults.standard.removeObject(forKey: MailSentStore.unsureKey)
         MailSentStore.Box.shared.ids = []
+        MailSentStore.Box.shared.unsure = []
     }
 
     /// The sheet as it opens on a card: the model for the button, with the thread read.
@@ -146,6 +148,24 @@ struct MailReplyModelTests {
         #expect(model.phase == .ready)
         return (model, server, app)
     }
+
+    /// ACE closed and opened again, and the card tapped: what the app held in memory is gone, the two lists are read
+    /// from the device as `MailSentStore.Box` reads them at launch, and the card gets the model a fresh launch makes
+    /// (`forCard` with nothing kept is this very `init`; the kept models of the closed run are private to the app's
+    /// file). The server is a new one, so its counts are those of the new run alone.
+    func relaunched(_ buttonID: String) async -> (MailReplyModel, HeldMailAPI) {
+        let read = MailSentStore.Box()
+        MailSentStore.Box.shared.ids = read.ids
+        MailSentStore.Box.shared.unsure = read.unsure
+        let server = HeldMailAPI()
+        let model = MailReplyModel(action: Self.action, buttonID: buttonID, api: server, app: AppModel(api: server))
+        await model.load()
+        #expect(model.phase == .ready)
+        return (model, server)
+    }
+
+    /// The ids on the device's unsure list.
+    var storedUnsure: [String] { UserDefaults.standard.stringArray(forKey: "ace.mail.unsure") ?? [] }
 
     /// Lets the main actor's waiting work run until `done` holds (a held call was reached).
     func until(_ done: () -> Bool) async {
@@ -277,9 +297,12 @@ struct MailReplyModelTests {
         #expect(model.phase == .unsure(Self.firstDraft))
         #expect(model.note == MailReplyModel.unsureSentence)
         #expect(!MailSentStore.isSent(id))
+        #expect(MailSentStore.isUnsure(id))
         await model.send()
         #expect(model.phase == .ended("The sentence of mail_gone.", openGmail: false))
         #expect(MailSentStore.isSent(id))
+        #expect(!MailSentStore.isUnsure(id))
+        #expect(storedUnsure.isEmpty)
         #expect(server.draftCalls.count == 1)
         #expect(server.sendCalls == [Self.firstDraft, Self.firstDraft])
     }
@@ -292,6 +315,7 @@ struct MailReplyModelTests {
         await model.send()
         #expect(model.phase == .ended("The sentence of mail_gone.", openGmail: false))
         #expect(!MailSentStore.isSent(id))
+        #expect(!MailSentStore.isUnsure(id))
     }
 
     @Test("unsure, then a refusal that settles nothing: not recorded as sent; the caution shows now and on the next sheet")
@@ -354,6 +378,141 @@ struct MailReplyModelTests {
         await next.load()
         #expect(server.threadCalls == 2)
         #expect(next.phase == .ready)
+    }
+
+    // MARK: The doubt is kept between app runs (O23)
+
+    @Test("a send with no answer, then ACE closed and opened: the card's sheet opens with the caution")
+    func unsureThenRelaunched() async {
+        let id = "mail:reply:19b0c1d2e3f40001:restart"
+        let (model, server, _) = await open(id)
+        server.onSend(failing: .network("Could not reach ACE."))
+        await model.send()
+        #expect(model.phase == .unsure(Self.firstDraft))
+        #expect(storedUnsure == [id])
+
+        let (next, nextServer) = await relaunched(id)
+        #expect(next !== model)
+        #expect(next.note == MailReplyModel.maybeSentSentence)
+        // Opening the sheet made nothing: one read, no draft, no send, and the card is not recorded as sent.
+        #expect(nextServer.threadCalls == 1)
+        #expect(nextServer.draftCalls.isEmpty)
+        #expect(nextServer.sendCalls.isEmpty)
+        #expect(!MailSentStore.isSent(id))
+        #expect(server.sendCalls == [Self.firstDraft])
+    }
+
+    @Test("ACE closed while mailSend is in flight: after the restart the card's sheet opens with the caution")
+    func closedDuringSend() async {
+        let id = "mail:reply:19b0c1d2e3f40001:closed"
+        let (model, server, _) = await open(id)
+        server.holdSend()
+        let tap = Task { @MainActor in await model.send() }
+        await until { server.isSendHeld }
+        // The id is on the device before the server answers, so it is there when ACE is closed now.
+        #expect(model.phase == .sending(Self.firstDraft))
+        #expect(storedUnsure == [id])
+
+        let (next, nextServer) = await relaunched(id)
+        #expect(next !== model)
+        #expect(next.note == MailReplyModel.maybeSentSentence)
+        #expect(nextServer.draftCalls.isEmpty)
+        #expect(nextServer.sendCalls.isEmpty)
+        #expect(!MailSentStore.isSent(id))
+
+        // Only so that the test leaves no call waiting: the closed run's send is let go.
+        server.letSendGo()
+        await tap.value
+    }
+
+    @Test("an answer that says the draft was not sent leaves no doubt: no caution, now or after a restart")
+    func notSentLeavesNoCaution() async {
+        let codes = [MailErrorCode.busy, MailErrorCode.auth, MailErrorCode.sendOff, MailErrorCode.blocked,
+                     MailErrorCode.gone]
+        for code in codes {
+            let id = "mail:reply:19b0c1d2e3f40001:notsent-\(code)"
+            let (model, server, _) = await open(id)
+            server.onSend(failing: refusal(code, status: 503))
+            await model.send()
+            #expect(model.note == "The sentence of \(code).")
+            #expect(server.sendCalls == [Self.firstDraft])
+            #expect(!MailSentStore.isUnsure(id))
+            #expect(storedUnsure.isEmpty)
+
+            let (next, _) = await relaunched(id)
+            #expect(next.note == nil)
+            #expect(!MailSentStore.isSent(id))
+        }
+    }
+
+    @Test("a send that succeeds moves the card from the unsure list to the sent list")
+    func sentMovesOffUnsure() async {
+        let id = "mail:reply:19b0c1d2e3f40001:moves"
+        let (model, server, _) = await open(id)
+        server.holdSend()
+        let tap = Task { @MainActor in await model.send() }
+        await until { server.isSendHeld }
+        #expect(MailSentStore.isUnsure(id))
+        #expect(!MailSentStore.isSent(id))
+        server.letSendGo()
+        await tap.value
+        #expect(model.phase == .sent)
+        #expect(MailSentStore.isSent(id))
+        #expect(!MailSentStore.isUnsure(id))
+        #expect(UserDefaults.standard.stringArray(forKey: "ace.mail.sent") == [id])
+        #expect(storedUnsure.isEmpty)
+        // And a fresh launch reads it so.
+        let read = MailSentStore.Box()
+        #expect(read.ids == [id])
+        #expect(read.unsure.isEmpty)
+    }
+
+    @Test("a not-sent answer does not settle an earlier try that is still in doubt, in this run or after a restart")
+    func earlierDoubtStays() async {
+        let id = "mail:reply:19b0c1d2e3f40001:stays"
+        let (model, server, _) = await open(id)
+        server.onSend(failing: refusal(MailErrorCode.unreachable, status: 504))
+        server.onSend(failing: refusal(MailErrorCode.busy, status: 503))
+        await model.send()
+        #expect(model.phase == .sendFailed(Self.firstDraft, "The sentence of mail_unreachable."))
+        #expect(storedUnsure == [id])
+        await model.send()
+        #expect(model.phase == .sendFailed(Self.firstDraft, "The sentence of mail_busy."))
+        #expect(storedUnsure == [id])
+
+        // After a restart the card is cautioned. A new draft of it that is refused does not lift the caution.
+        let (next, nextServer) = await relaunched(id)
+        #expect(next.note == MailReplyModel.maybeSentSentence)
+        nextServer.onSend(failing: refusal(MailErrorCode.sendOff, status: 403))
+        await next.send()
+        #expect(next.phase == .ended("The sentence of mail_send_off.", openGmail: false))
+        #expect(storedUnsure == [id])
+        #expect(!MailSentStore.isSent(id))
+
+        // He looked in Sent and sends after all: one draft, one send, and the card moves to the sent list.
+        let (last, lastServer) = await relaunched(id)
+        #expect(last.note == MailReplyModel.maybeSentSentence)
+        await last.send()
+        #expect(last.phase == .sent)
+        #expect(lastServer.draftCalls.count == 1)
+        #expect(lastServer.sendCalls.count == 1)
+        #expect(MailSentStore.isSent(id))
+        #expect(storedUnsure.isEmpty)
+    }
+
+    @Test("the unsure list keeps the last 50 ids, on the device and at the next launch")
+    func unsureKeepsTheLastFifty() {
+        for n in 1...51 { MailSentStore.markUnsure("mail:reply:19b0c1d2e3f40001:n\(n)") }
+        #expect(storedUnsure.count == 50)
+        #expect(storedUnsure.first == "mail:reply:19b0c1d2e3f40001:n2")
+        #expect(storedUnsure.last == "mail:reply:19b0c1d2e3f40001:n51")
+        #expect(!MailSentStore.isUnsure("mail:reply:19b0c1d2e3f40001:n1"))
+        #expect(MailSentStore.Box().unsure == storedUnsure)
+        // Marking a card sent takes it off this list and touches no other id.
+        MailSentStore.markSent("mail:reply:19b0c1d2e3f40001:n7")
+        #expect(storedUnsure.count == 49)
+        #expect(!storedUnsure.contains("mail:reply:19b0c1d2e3f40001:n7"))
+        #expect(MailSentStore.isSent("mail:reply:19b0c1d2e3f40001:n7"))
     }
 
     // MARK: Codes that end the sheet (build-log note 36)
