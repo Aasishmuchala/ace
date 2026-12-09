@@ -8,6 +8,9 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     struct Canned: Sendable {
         var status: Int
         var body: Data
+        /// When set, the answer is a redirect to this address, offered the way the system offers one: the same
+        /// request, headers and body kept, with the new address. A request that already goes there gets `body`.
+        var location: String? = nil
     }
 
     nonisolated(unsafe) private static var answers: [String: Canned] = [:]
@@ -48,7 +51,19 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
-        let response = HTTPURLResponse(url: request.url!, statusCode: canned.status, httpVersion: "HTTP/1.1",
+        if let location = canned.location, let target = URL(string: location), request.url != target {
+            let response = HTTPURLResponse(url: request.url!, statusCode: canned.status, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": location])!
+            var next = recorded
+            next.url = target
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+            // A refused redirect ends the load with the redirect answer itself, as the system's own loader does.
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let status = canned.location == nil ? canned.status : 200
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: canned.body)
@@ -140,6 +155,30 @@ struct LiveAPITests {
             #expect(error.isUnauthorized)
         }
         #expect(StubProtocol.requests("notoken").isEmpty)
+    }
+
+    @Test("a redirect is not followed: the bearer, the lent Gmail token and the body go to ACE's server only")
+    func redirectRefused() async throws {
+        let lent = "ya29.test-only-0123456789abcdef"
+        for (index, status) in [301, 302, 303, 307, 308].enumerated() {
+            let key = "redirect-\(index)"
+            StubProtocol.register(key, .init(status: status, body: Data(#"{"ok":true}"#.utf8),
+                                             location: "http://elsewhere.example/api/mail/send"))
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [StubProtocol.self]
+            config.httpAdditionalHeaders = ["x-test-key": key]
+            let api = LiveAPI(baseURL: URL(string: "http://localhost:4127")!, session: URLSession(configuration: config),
+                              mailToken: { lent }, token: { "dev" })
+            do {
+                try await api.mailSend(draftID: "r-1", ticket: "v1.1.x")
+                Issue.record("\(status): a followed redirect read as sent")
+            } catch let error as ACEAPIError {
+                #expect(error.status == status)
+                #expect(error.code == "server_error")
+            }
+            let hosts = StubProtocol.requests(key).map { $0.url?.host ?? "" }
+            #expect(hosts == ["localhost"], "\(status): requests went to \(hosts)")
+        }
     }
 
     func assistantBody() throws -> Data {

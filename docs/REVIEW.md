@@ -643,3 +643,415 @@ Files other builders hold; nothing was changed in them.
 The UI suite was not run here. The orchestrator runs UI-ALL; the classes that touch the changed code are
 `DeviceNoteTests` (new; needs `TEST_RUNNER_ACE_LIVE_URL`, otherwise it is skipped), `DeviceTests`, `ThreadTests` and
 `VoiceModeTests`. A hidden check that taps "Add reminder" twice on one card now gets one reminder, not two.
+
+## Stage 8: review of the mail and sharing paths (T72)
+
+Branch `t72`, cut from `main` at `1ef98c7`, reviewed on 2026-12-09. The paths: the lent Gmail token, the six Gmail
+calls, the reply sheet and its send, the mask, the fence, Share to ACE, and the Debug switches of Stage 8. This is a
+read-through of the code as it stands, with local tests, builds, and the two stand-ins on 127.0.0.1. No simulator was
+booted and no UI test was run here. No call was made to the production server, Supabase, OpenAI, Google or Apple, and
+no secret was read. The one outside request was a read of Vercel's public page on runtime logs.
+
+Each claim says how it was established: **read** (the code at the lines given), **test** (a test, a build or a local
+run made here), or it is listed under "Needs production or the phone (Stage 8)". Paths are relative to the repository
+root; line numbers are those of this branch after the fixes.
+
+### Defects found and fixed (Stage 8)
+
+| # | Severity | Where | What went wrong | Fix |
+|---|---|---|---|---|
+| 1 | Low | `ios/ACEKit/Sources/ACEKit/LiveAPI.swift:203` | The app's client for the ACE server followed redirects, as the system does by default. On a redirect to another host the system drops `Authorization` but carries every other header and, for a 307 or 308, the body. So an answer `307 Location: https://elsewhere/…` from the ACE address moved `x-ace-mail` (the lent Gmail token) and the request body to that host: statement 1's "nothing the server returns can change that" was false. Shown with two local listeners and the real `LiveAPI`: the second host received the header and the body, and not the bearer. A second effect: a followed redirect that answered `{"ok":true}` was read as "Sent." though no mail had gone. It needs a 3xx from the ACE address (a domain setting such as apex to www, or a server someone else controls). | `5b81395`: every request runs with a task delegate that refuses the redirect (`LiveAPI.swift:203,219-229`), so a 3xx comes back as it is and is read as `server_error` with its status. Test: `ios/ACEKit/Tests/ACEKitTests/LiveAPITests.swift:161` (`redirectRefused`, for 301, 302, 303, 307 and 308; before the fix the requests went to `localhost` and to `elsewhere.example`). The base address must now answer without a redirect (P22). |
+| 2 | Medium | `server/lib/mail/mask.ts:23-26,64-73,109` | The mask of 4.23 joined the digits of a number only across an ASCII space, dot, bracket or hyphen. A number written with a no-break space, a narrow or thin space, a typographic dash (`98123–45678` with an en dash, or with U+2011) or an unseen mark between its groups was read as short runs and passed whole. WhatsApp's export is reported to write an unsaved contact as `+91 98123 45678` inside U+202A and U+202C, with no-break spaces (U+00A0) between the groups, and the phone's cleaner removes only U+200E (`ios/ACEKit/Sources/ACEKit/WhatsAppExport.swift`). So the sender's number on every line of a shared chat, a chat title that is a number, and such a number in a mail body, subject or display name reached the model on either provider and the stored note line. Shown on the old code with a probe: 24 of the new cases fail. | `6a373c8`: `fold` runs first inside `maskText`: every horizontal space becomes a space; an unseen mark beside a digit, a bracket or a `+` is dropped; a dash is read as a hyphen only where it stands inside a number. A dash between words ("Interview — Thursday?") and a joiner inside Indic text or an emoji stay, because the masked subject is shown on the reply card; a dash between two digits (`10–12 Dec`) is shown there as a hyphen. No vector of 4.23 changes. Tests: `server/test/mail/mask.test.ts:183` on (187 tests in the file; 44 separators with no digit left; the shared block, the note and the display name end to end; four hostile shapes in the speed test). Run through the local server with the stub and the relay: the stored message reads `[Shared: [number], 2 lines]` and the block in the model's request holds `[number]` and `[email]` where the number and the address stood. PLAN PATCH under "Hand-offs". The real export is P24. |
+| 3 | Low | `server/test/desk/mask.test.ts:53-86` | Its two speed checks compared one run with a fixed 250 ms, so a busy machine (a simulator running UI tests beside it) failed them with nothing wrong. | `6896500`: each check takes the quickest of up to five runs and compares it with a limit measured on the same machine (30 times a 2,000-letter line, at least 250 ms). It still catches what it is for: with the input cut raised from 2,000 to 20,000 both fail (821 ms), and with one run held for 400 ms the old checks fail and the new ones pass. |
+
+Tests added with no defect behind them:
+
+- `39eca1f`: `ios/ACEKit/Tests/ACEKitTests/MailReplyModelTests.swift` (11 tests), the reply sheet's state machine on
+  the Mac against a fake `ACEAPI` whose draft and send calls can be held (statement 4).
+- `f815da6`: two tests in `server/test/assistant/mail-fence.test.ts:135-151`: every tool the model is offered is one
+  of the nine the fence refuses or one of the five it lets through (statement 8).
+- `7a33d07`: `server/test/mail/who-may-send.test.ts` (7 tests), who may reach Gmail's send, as tests of the source
+  (statements 3 and 4).
+
+### 1. The Google token reaches only Google's sign-in hosts and ACE's own server on the six paths, and nothing the server returns can change that: **fixed in 5b81395**
+
+- Read: Google's two hosts are constants, `https://accounts.google.com` and `https://oauth2.googleapis.com`
+  (`ios/ACEKit/Sources/ACEKit/Google/GoogleLinks.swift:30-31`). Only a Debug build reads `-ACEGoogleBaseURL` and
+  `-ACEGoogleClientID` (`ios/ACE/Mail/MailSession.swift:21-28`, inside `#if DEBUG`). The exchange, the refresh and the
+  revoke are built from that config (`ios/ACE/Mail/GoogleSignIn.swift:93-96,116-118`, `MailSession.swift:145-149`) and
+  run on one session that is ephemeral, keeps no cookie, cache or credential, and refuses every redirect
+  (`GoogleSignIn.swift:124-135,213-217`). A stored record is used only with the client id and the token address it was
+  made with (`MailSession.swift:91-100`). The refresh token goes nowhere else.
+- Read: the access token is lent through one closure (`ios/ACE/App/AppModel.swift:110-111`) and written into a request
+  in one place, as the header `x-ace-mail`, only when the path is one of the six of `LiveAPI.mailTokenPaths` and the
+  value has the server's form (`LiveAPI.swift:13-19,37-42,174-177`). ACEKit builds a request in that one function and
+  has one network call (`LiveAPI.swift:203`), so build-log note 22 (the six-path test finds calls by reading the
+  sources) leaves no gap: a call made another way would have no header to carry. The intents build their own client
+  with no token to lend (`ios/ACE/Intents/ACEIntents.swift:109-111`).
+- Test: `ios/ACEKit/Tests/ACEKitTests/MailTests.swift:110-210` (the six paths carry the header, every other call does
+  not, a malformed value is left out, the token is asked for again on each request).
+- The defect and its fix: row 1 above. The ChatGPT transport already refused redirects (Stage 7, statement 2); the
+  body the server hands the phone for OpenAI never holds the Google token (statement 2 below).
+- What the server can do: it receives the token on the six paths by design (Decision 28), for an hour at a time. A
+  server someone else controlled could read his mail with it for that hour. It cannot get the refresh token.
+- Only production can show that the address in the build answers without a redirect (P22).
+
+### 2. The server never logs, stores, returns or signs the token, in success or failure, and Vercel's request log does not carry it: **holds**
+
+- Read: the header is read in one function (`server/lib/mail/header.ts:7-10`), called by the six routes
+  (`server/app/api/assistant/route.ts:33`, `assistant/turn/route.ts:19`, `assistant/turn/continue/route.ts:16`,
+  `mail/thread/route.ts:16`, `mail/draft/route.ts:18`, `mail/send/route.ts:19`). From there it is a function argument
+  only: into the tool environment of one turn (`server/lib/assistant/live.ts:160,396,682-697`,
+  `server/lib/assistant/relay.ts:319,388,481`, `server/lib/assistant/stub.ts:102,106`) and into the Gmail call, where
+  it is written into `authorization` and nowhere else (`server/lib/mail/gmail.ts:126-145`). It is not in the signed
+  turn (the notes are a closed schema, `relay.ts:82-134`), not in a stored message, not in a usage row, and no store
+  method takes it. A continue request must bring the header again.
+- Read: the server's three log lines are those of Stage 7's statement 1 (`server/lib/http.ts:97`,
+  `server/lib/assistant/live.ts:769`, `server/lib/push/apns.ts:207`). None takes a header, a body or a token; the
+  first writes a method, a path without its query and an error name. A Gmail failure becomes a `MailError` with a code
+  from a fixed list; Gmail's own text is never passed on. The three mail routes answer
+  `{ok, basis, to, others, subject}`, `{ok, draft_id, ticket}` and `{ok}` (`server/app/api/mail/*/route.ts`); the
+  ticket is a mac over the user id, the draft id and a time (`server/lib/mail/ticket.ts:40-41`).
+- Test: `server/test/mail/no-leak.test.ts:120-230` (every reader and route in eight stand-in modes, a slow Gmail, a
+  hostile Gmail that echoes the token and redirects to it, a thrown fetch: the token is in no log line, no answer and
+  no error, and goes out only in `authorization` to the Gmail base) and
+  `server/test/assistant/mail-relay.test.ts:135,159,178,356` (the turn and the body never hold it; it is not carried
+  between steps).
+- Test (run here): the local server on port 4173 against the Google stand-in on 4399, with a stand-in token that was
+  never printed. After the reply walk, the forgeries of statement 5, seven assistant turns in five stand-in modes and
+  a relayed turn: the token is in none of the answers, in 0 lines of the server's log and 0 lines of the stand-in's
+  log; `x-ace-mail` is in 0 lines of the server's log; the signed turn, unpacked, does not hold it.
+- Vercel (read of https://vercel.com/docs/logs/runtime): a request's entry holds the method, the path, the time, the
+  status, the host, a request id, the user agent, the search parameters, the region, cache and function details, the
+  outgoing requests and the function's own log lines. No request header other than the user agent and no body. The
+  token is never in a path or a query on either leg (the stand-in counts `token_in_url`: 0). The outgoing requests may
+  show the Gmail addresses the server called, which hold thread and message ids and up to six search words
+  (`server/lib/mail/query.ts:7-19`), not the token. What the production log really shows is P23.
+
+### 3. The server can make only the six Gmail calls, to one fixed host on Supabase: **holds**
+
+- Read: the mail code has one `fetch` (`server/lib/mail/gmail.ts:137`), to `{base}/gmail/v1/users/me/{path}`, with
+  `redirect: 'manual'`. The base is `https://gmail.googleapis.com` unless the store is the memory store and
+  `ACE_GMAIL_BASE` is `http://127.0.0.1:<port>` (`gmail.ts:7-14`); a memory store refuses to serve in production
+  (`server/lib/http.ts:74`). The six functions under it are the only callers (`gmail.ts:259-300`): `profile`,
+  `threads?q=`, `threads/{id}`, `messages/{id}`, `drafts`, `drafts/send`. Ids are checked against a pattern before
+  they enter a path (`gmail.ts:24-25`, `checkId`), and the query is built with `URLSearchParams`, so nothing a model
+  or a mail writes can name another path.
+- Test: `server/test/mail/who-may-send.test.ts:54-75` (one fetch, one address, exactly the six calls and no call
+  written another way) and `server/test/mail/gmail.test.ts:194-219`. On the stand-in after the whole walk here:
+  `forbidden_calls` 0, `direct_sends` 0.
+
+### 4. A mail leaves only through the sheet's Send: one tap, one draft, one send, the text on screen; no model tool, op, voice command, intent, retry or background path reaches `mail/send`: **holds**
+
+- Phone (read): `mailSend` is called in one place, the private `sendDraft` of the sheet's model
+  (`ios/ACE/Mail/MailReplyModel.swift:298-301`). It is reached from `makeDraft` with the draft just made for a tap on
+  Send (`:272-292`) and from `send()` for "Try again" on a draft this model holds (`:227-239`); every entry starts
+  with a guard on the phase, and the phase is set before the first `await`. `send()` and `save()` are called only by
+  the sheet's two buttons (`ios/ACE/Mail/MailReplySheet.swift:187-188`), and the model is made only by the sheet
+  (`MailReplySheet.swift:18`). A tap on the card only opens the sheet (`ios/ACE/App/AppModel.swift:239-242`). The text
+  sent is the editor's text, locked when he taps (`MailReplyModel.swift:266-276`).
+- Phone (read), the other ways in: a reply card is not a voice button (`ios/ACEKit/Sources/ACEKit/Button.swift:86-89`,
+  checked at `ios/ACE/Screens/Voice/VoiceModeModel.swift:194`); `ActionRunner` hands a `mailReply` back and makes no
+  call (`ios/ACEKit/Sources/ACEKit/ActionRunner.swift:81-82,104-105`); the intents call `action` and `state` only and
+  lend no token; the widgets and the share extension make no call (statement 9); the links into the app are `voice`,
+  `open` and `shortcut`; there is no background task. A failed send is never repeated by the app or the server: "Try
+  again" is his tap and sends the same draft with the same ticket.
+- Test: `MailReplyModelTests` (11 tests, `39eca1f`): two taps while the draft call is held make one draft and one send
+  (`:163`); Send then Save, the same (`:205`); with sending off there is no send; Try again after `busy`, unreachable
+  and `auth` repeats the same draft id and ticket four times and makes no second draft (`:236`); an unknown outcome
+  followed by `mail_gone` records the card as sent (`:271`); the sheet closed and opened again during a send is the
+  same model, with no second read, draft or send (`:320`); `mail_blocked` and `mail_cannot_reply` offer no Try again
+  (`:362`, build-log note 36). With `await Task.yield()` planted before the phase change in `send()`, the first two
+  fail with two drafts and two sends.
+- Where that test lives (point 11 of the brief): the app has no unit-test target, so the package's tests compile the
+  two app files through symbolic links (`ios/ACEKit/Tests/ACEKitTests/AppSources/`) beside a stub `AppModel`. The
+  other places it could live are a hosted unit-test target in `ios/project.yml` (it runs only on a simulator and
+  starts the app) or the model moved into ACEKit (a refactor of `ios/ACE/Mail`). If the links are not wanted, the
+  commit reverts cleanly.
+- Server (read): `sendDraft` has one caller, `server/app/api/mail/send/route.ts:22`, after the session, the turn
+  secret, `ACE_MAIL_SEND`, the header and the ticket (`:16-21`). The assistant reaches Gmail through an interface with
+  `inbox`, `read`, `resolve` and `health` (`server/lib/assistant/live.ts:125-130`); `mail_reply` reads the thread and
+  draws a card (`live.ts:418-440`). No tool, op, relay step, connector call, cron route or stored turn names the send,
+  a draft or a ticket.
+- Test: `server/test/mail/who-may-send.test.ts:23-52` (with a second caller planted in `lib/assistant/tools.ts`, two
+  of its tests fail) and `server/test/mail/routes.test.ts:68,173` (two send calls send one mail; `ACE_MAIL_SEND=off`
+  answers `mail_send_off` before any Gmail call). Run here: thread, draft, send on the stand-in gives 1 draft and 1
+  mail sent.
+- Notes. The draft is sent as Gmail holds it: the ticket is bound to the draft's id, not its text (O30). After the app
+  is closed during a send, the card is live again with no caution (O23). One real send is P25.
+
+### 5. A repeated or forged `send` cannot send twice, send another user's draft, or send a draft ACE did not make: **holds**
+
+- Read: the ticket is `v1.{issued_ms}.{mac}`, an HMAC-SHA256 under the turn secret over `mail-send`, the user id, the
+  draft id and the time; it is compared in constant time, in its one spelling, before its age is looked at, and lasts
+  10 minutes (`server/lib/mail/ticket.ts:40-70`). Only the draft route signs one, for the draft it has just made for
+  that user (`server/app/api/mail/draft/route.ts:20-21`). A draft made elsewhere has no ticket. With the Supabase
+  store and no `ACE_TURN_SECRET`, draft and send answer 503 (`ticket.ts:23-33`). The server sends once and never
+  repeats (`server/lib/mail/gmail.ts:298-300`); Gmail deletes a draft when it sends it, so the same request again is
+  `mail_gone`.
+- Test: `server/test/mail/ticket.test.ts:63-128` (another user, another draft, every changed byte of the mac, a
+  changed time, 11 minutes, another secret, another spelling) and `server/test/mail/routes.test.ts:68,185`.
+- Test (run here, on the stand-in): a made-up ticket of the right form, one draft's ticket with another draft's id and
+  the reverse, and a ticket whose time was moved by 1 ms each answer 400 "That send is not valid." and reach Gmail
+  with nothing; extra fields beside a good ticket are dropped and only `{id}` reaches Gmail; a second and a third send
+  of a sent draft answer 409 `mail_gone` and the count of mails sent stays 1; no header is 409 `mail_not_connected`;
+  no session is 401; `GET` is 405.
+- Not shown: two sends of one draft at the same instant. The stand-in answers one 200 and one `mail_gone`; Google's
+  pages do not say what Gmail answers (`docs/GMAIL.md:155`). The app cannot do it (statement 4), so it would take his
+  session, his Google token and a good ticket, and the holder of those can send mail as him anyway.
+
+### 6. The recipient is always worked out by the server from the thread, and a changed thread stops the draft: **holds**
+
+- Read: the draft request has four fields, `thread_id`, `basis`, `body`, `all`
+  (`server/lib/contract/endpoints.ts:222-227`); the reply tool has two, `thread_id` and `text`
+  (`server/lib/assistant/tools.ts:242-253`). `draft` reads the thread and his own address again, takes To and Cc from
+  the thread's last message that is not a draft, refuses with `mail_moved` when that message is no longer `basis`, and
+  only then builds the mail (`server/lib/mail/reply.ts:42-53,104-129,142-152`). The mail's headers are To, Cc (only
+  with `all`), Subject, In-Reply-To and References (`server/lib/mail/mime.ts:58-83`): no Bcc, no From. An address must
+  pass the strict pattern, and an address, a subject or a message id with a line break is refused
+  (`mime.ts:4-8,61-67`), so a header of the thread cannot add a recipient.
+- Build-log note 33 (read): when the thread's last message is his own, the reply goes to the To of that mail
+  (`reply.ts:44`). That is 4.21 as written, and the sheet shows the address before he sends.
+- Test: `server/test/mail/routes.test.ts:105,165` and `server/test/mail/reply.test.ts`. Run here: a draft with a stale
+  `basis` answers `mail_moved` and makes no draft.
+- Notes. A mail with a `Reply-To` is answered to that address, as every mail program does; the sheet shows it in full
+  but does not say that it differs from the sender's (O31). `to` is one line of at most 320 characters; past that the
+  sheet shows "and N more".
+
+### 7. No address, phone number, tax id, link or one-time code reaches a model on either provider (tool results, request bodies, turn notes, stored messages), including through display names, subjects and file names: **fixed in 6a373c8**
+
+- Read: everything a model gets from Gmail passes `maskText` before it is cut: the subject and the snippet of the list
+  (`server/lib/mail/reader.ts:74,90`), the sender's name (`reader.ts:78,88`, `server/lib/mail/address.ts:122-128`),
+  the body (`reader.ts:202`), the card's name and subject (`server/lib/assistant/live.ts:427-437`). File names never
+  leave the reader: a mail carries only the count of its attachments (`reader.ts:166-177`). A shared text is masked
+  line by line and its title on its own (`server/lib/mail/shared.ts:20-22,50-60,68-75`). The same tool results feed
+  both providers, and the relay's notes hold the masked card and the note line only
+  (`server/lib/assistant/relay.ts:103-132`).
+- The defect and its fix: row 2 above.
+- Test: `server/test/mail/mask.test.ts` (187), `server/test/mail/reader.test.ts`,
+  `server/test/assistant/mail.test.ts`, `server/test/assistant/mail-relay.test.ts:159,186,194` and
+  `server/test/assistant/shared-relay.test.ts:126,210,312` (the OpenAI stand-in never saw the number).
+- Test (run here): "What mail is waiting?" and a reply on the local server: no `@` in any answer or stored message;
+  the card reads "Reply to: No name" with a masked subject. A shared chat whose sender is `+91 98123 45678` written
+  with U+202A, no-break spaces and U+202C, and whose lines hold a number and an address: the 20 stored messages hold
+  neither, and the model's request body on the relay holds neither. Its block reads
+  `<shared from="whatsapp" title="[number]">`,
+  `8 Dec 09:22 [number]: Invoice 0042 is still open, call me on [number]`, `8 Dec 09:23 Ravi: ok, mail [email]`,
+  `</shared>`, with one opening and one closing tag in the body. (The digits `98123` do appear in the state the phone
+  gets: the WhatsApp link of a seeded hand-off, which is his own data and is not in the model's request.)
+- The limits 4.23 accepts stay: digits of another script, an address or a number spelled in words, 8 or 9 plain
+  digits. A line longer than 8,000 characters that is cut beside an unseen mark could keep half a number; nothing was
+  changed for it.
+- Outside this stage: the desk's own mask (`server/lib/desk/model.ts:25,51`) has the same gap for a dash and an unseen
+  mark (O32).
+
+### 8. The fence: after outside text, nothing but the allowed tools runs and no dropped button is drawn, on both providers and across relay steps; a forged `</shared>` cannot close the block: **holds**
+
+- Read: every tool call of every provider goes through `runTool`, which asks the fence first
+  (`server/lib/assistant/live.ts:511-522`). In an outside turn the fence refuses nine tools by name and lets
+  `add_item` (six times), `find_items` and the three mail tools (four calls) through (`live.ts:340-378`); a name that
+  is not a declared tool is `unknown_tool`. A turn is outside from the moment mail data comes back (`live.ts:381-385`)
+  or from its start when it carries shared text (`live.ts:668`, `relay.ts:324-325,360`, `stub.ts:98`). On the relay
+  the flag, the counts and the filed ids ride in the signed notes (`relay.ts:103-127,483,501`), so a later step starts
+  where the last one stopped and a changed note is not a turn.
+- Read: buttons are filtered in one function for both providers: in an outside turn only `navigate` buttons and `op`
+  buttons on an item filed in that turn are drawn (`server/lib/assistant/reply.ts:93-97`, called at `live.ts:751-757`
+  and `relay.ts:457-463`). The phone draws what the server sends.
+- Read: the shared block is written by the server with every `<` and `>` of the title and the text turned into `‹` and
+  `›` (`server/lib/mail/shared.ts:14,72`), and its source is one of two fixed words
+  (`server/lib/contract/endpoints.ts:52`). Earlier messages are replayed with the same change and without the shared
+  title (`server/lib/assistant/prompt.ts:204-229`, patch `21c3e89`), and item titles cannot close the state block.
+- Test: `server/test/assistant/mail-fence.test.ts` (43, rule by rule; `f815da6` adds that the nine and the five are
+  the whole tool list, which fails with a fifteenth tool planted), `server/test/assistant/mail-relay.test.ts:237-334`
+  (each rule across steps; changed notes are refused), `server/test/assistant/shared.test.ts:184`,
+  `server/test/assistant/shared-relay.test.ts:135,161-218`, `server/test/assistant/history-replay.test.ts` and
+  `server/test/assistant/state-forge.test.ts`.
+- A replayed step runs its calls again from the same signed counts, so the fence holds and the caps count per replay.
+  Only the session holder can replay (O19).
+- What the patch does not cover (build-log notes 11 and 16): the words of an outside turn outlive it (O25).
+
+### 9. The share extension holds no credential and makes no call; chat text leaves the inbox file once sent: **holds**
+
+- Read: `ios/ACEShare/ShareViewController.swift` imports ACEKit, Observation, SwiftUI, UIKit and
+  UniformTypeIdentifiers. It reads the shared file memory-mapped (`:186`), decides what it is with pure code
+  (`ShareOffer`, `ShareText`, `WhatsAppExport`, `ZipEntryReader`, which checks every offset and caps the unpacked size
+  at 5 MB) and appends one line to the inbox (`:127,140,142`). It has no `URLSession`, no Keychain call, no
+  `UserDefaults` and no pasteboard. Its one entitlement is the App Group (`ios/ACEShare/ACEShare.entitlements`).
+- Test (the Release build): `nm -u` on both extension binaries shows no reference to the `NSURLSession` class, no
+  session selector, no `SecItem` call, no `NSUserDefaults` and no pasteboard. It does show
+  `URLSession.data(for:delegate:)` and the `URLRequest` setters: that is `LiveAPI`'s code inside the static ACEKit
+  library, which neither extension can reach (`LiveAPI` is made only at `ios/ACE/App/AppModel.swift:110` and
+  `ios/ACE/Intents/ACEIntents.swift:109`, both in the app). Whether a smaller product is worth it: O29.
+- Read, the file's life: the app renames `inbox.jsonl` away under the lock, reads it and deletes it
+  (`ios/ACEKit/Sources/ACEKit/ShareInbox.swift:135-157`), so the text is in memory only while its turn runs
+  (`ios/ACE/Intents/AppHooks.swift:58-74,102-112`). After a turn that got through nothing is written back. After a
+  failed turn the entry is appended back with its own date. At most 5 chats wait (`ShareInbox.swift:87-131`) and one
+  older than 7 days is dropped at the next drain (`:158-159`).
+- Build-log notes 38 and 41, weighed under "Build-log notes" below; what waits in the file while ACE is not opened:
+  O26.
+
+### 10. Release builds read no launch argument and contain no stand-in address: **holds**
+
+- Read: every switch of Stage 8 is parsed inside `#if DEBUG`: `-ACEMailAccessToken`
+  (`ios/ACE/App/LaunchOptions.swift:64-66`), `-ACEMailSentReset` (`ios/ACE/Mail/MailSentStore.swift:35-39`),
+  `-ACEGoogleBaseURL` and `-ACEGoogleClientID` (`ios/ACE/Mail/MailSession.swift:21-28`), `-ACEGoogleKeychainReset`
+  (`MailSession.swift:33-35,85-87`), `-ACEDeviceGmailApp` (`ios/ACE/Device/FakeDevice.swift:1,26`), `-ACEShareSeed`
+  and `-ACEShareChatSeed` (`ios/ACE/Intents/AppHooks.swift:174-191`), `-ACEDeviceWrittenReset`
+  (`ios/ACE/Device/DeviceWrittenStore.swift:13-16`). The Release branch of `LaunchOptions.current` empties the
+  launch-argument domain first and parses an empty list (`LaunchOptions.swift:36-43`); the drop replaces the whole
+  domain, so it covers the new keys `ace.mail.sent` and `ace.device.written` like any other (Stage 7's fix 1).
+- Test: a Release build for the simulator, made after fix 1 (`** BUILD SUCCEEDED **`). `strings` on the app binary
+  finds none of the nine names above (the Info.plist key `ACEGoogleClientID` is there, with no dash), no `4399` and no
+  `4391`. No object file of the app or of either extension imports `NSProcessInfo`. The loopback strings left are the
+  ones Stage 7 listed: the fallback address of O21, the ChatGPT sign-in's own loopback redirect, and
+  `http://localhost:9999` inside the Supabase library. The Release Info.plist has no `NSAppTransportSecurity`
+  exception and one URL scheme, `ace`.
+- The archive that goes on his phone gets the same search (P27).
+
+### 11. Nothing of the mailbox is stored by ACE: **holds**
+
+- Server (read): no migration, no table and no store method of Stage 8 holds mail (`supabase/migrations/` ends at
+  `0006`). A turn stores what it always did: his message and the assistant's reply. The reply of a mail turn holds the
+  assistant's own lines about the mail (masked), the source line, and the reply card: a masked name, a masked subject,
+  the reply text the model wrote and the thread's id (Decision 34). A shared turn stores his words and the note line
+  `[Shared: {masked title}, {n} lines]`, never the text (`server/lib/mail/shared.ts:80-81`, `relay.ts:274,328`). The
+  mail routes store nothing.
+- Phone (read): `UserDefaults` gains two keys: `ace.mail.sent`, the button ids of sent cards, which hold Gmail thread
+  ids and a hash (`ios/ACE/Mail/MailSentStore.swift:11-24`, the last 200), and `ace.device.written`. The Keychain
+  holds the Google record. The thread the sheet shows (`to`, `others`, `subject`) and the draft's id and ticket are in
+  memory only (`ios/ACE/Mail/MailReplyModel.swift:127-131`). The app writes no file but the widget's snapshot and the
+  inbox line it puts back after a failed shared turn; the pasteboard is used only for the connector key of Stage 6
+  (`ios/ACE/Settings/ConnectorSection.swift:142`); the Debug-only log lines of Stage 7 are unchanged and none is in
+  the mail code.
+- Test (run here): after the walk on the local server, the stored messages and the state hold no address and no number
+  from a mail.
+- The Keychain item (point 10 of the brief, read): one generic-password item, `com.aasish.ace.google` / `gmail`, not
+  synchronised, readable after the first unlock, this device only, with no access group
+  (`ios/ACE/Mail/GoogleKeychain.swift:19-49`). A backup restored to another phone and a phone-to-phone transfer do not
+  carry it. It does survive deleting ACE on the same phone (O28).
+- Notes. A draft he saves and a mail he sends are in his Gmail, which is the point. The host's request log may keep
+  Gmail ids and search words for as long as it keeps logs (statement 2, P23).
+
+### Build-log notes addressed to this review
+
+| Note | Outcome |
+|---|---|
+| 11, 16 | O25. |
+| 22 | Read: the header is written in one place and ACEKit has one network call (statement 1). Nothing to change. |
+| 24 | Read, `ios/ACE/Device/DevicePerformer.swift:165-175` and `ios/ACE/Device/SystemDevice.swift:75-83,103-110`: where Apple Mail can send, its composer comes first, and `composeMail` answers true once the composer is on screen, so closing it does not fall through to the Gmail app. It answers false only when there is no window to present on; then the Gmail link and `mailto` are tried. With no composer the Gmail link is opened, `mailto` only when iOS says no app took that link, and then the sentence. The `mailto` step alone has no test (the fake opens `mailto` whenever it is not in deny mode): P28. |
+| 29, 35 | Statement 10: the loopback strings left in the Release binary are explained there. |
+| 33 | Read (statement 6): by design. Changing it means a rule in 4.21 for "the last message is his own" that picks the last message of someone else, and a `basis` that follows two messages. Left as it is; the sheet shows the address. |
+| 34 | O23. The cost is one stored list and about 25 lines in two files. Recommended before his first real send. |
+| 36 | Covered by a test now (`ios/ACEKit/Tests/ACEKitTests/MailReplyModelTests.swift:362`). Read: both codes end the sheet with their sentence and no Try again; `mail_cannot_reply` offers Open Gmail (`ios/ACE/Mail/MailReplyModel.swift:330-334`). |
+| 38 | O27. The cost is a `tries` count on the inbox line and one sentence in Thread. |
+| 41 | Weighed and kept. The other choice is to leave the entry in the file until its turn is confirmed. Then a turn that got through but whose answer was lost is sent again and files its items twice, and the chat text stays on disk longer. Losing a chat he can share again is the smaller harm. |
+| 39, 40, 42 | Read; nothing to change in a review. |
+| Stage 7's "For T72" | Statement 2 (the token in no log, row or signed note), statement 8 (the limits, the outside rule and the card across steps and under a replayed step), statements 9 and 10. `mail_reply` runs after the reads and the changes, with the device card (`server/lib/assistant/live.ts:527-528`), and is refused with `desk_turn` after desk data (`live.ts:365-366`). |
+| Commits `bb24611`, `18cfde9` | Read only: three calendar sentences and the teardown of one UI test. Nothing of Stage 8 in them and nothing to change. |
+| The brief's point 3 | `/api/ops/selftest`, the cron routes and the connector never read the header (`x-ace-mail` is read only in `server/lib/mail/header.ts:8`). The local `next dev` logs a method, a path with its query, a status and a time per request, and no header. |
+
+### Needs production or the phone (Stage 8)
+
+- P22. The address in the build answers itself (fix 1).
+  `curl -s -o /dev/null -w '%{http_code}\n' <ACE_BASE_URL>/api/health` prints `200`. A `301`, `307` or `308` means the
+  app, which no longer follows a redirect, fails on every call: put the address its `Location` header names into
+  `ACE_BASE_URL`.
+- P23. Vercel's log (statement 2). After one "What mail is waiting?" from the phone, open that request under Logs in
+  the Vercel dashboard. Its details show no request header but the user agent. Under "Outgoing Requests" the
+  `gmail.googleapis.com` lines show an address and a status and no `Authorization` value. A search of the log for
+  `ya29` finds nothing. Under the team's Settings, Drains is empty.
+- P24. A real WhatsApp export (fix 2). Export a chat that holds a contact who is not in his address book, share it to
+  ACE, tap "Let ACE read it", open ACE. Then ask "Who wrote in that chat?". The answer says `[number]`, never digits,
+  and so does the bubble's second line when the chat's title is a number. If digits show, the orchestrator needs the
+  export's first lines with the digits changed: the characters between them are what matter.
+- P25. One real reply (statements 4 to 6), to a mail he sent himself from another address. The sheet's To line is that
+  address. After Send there is one mail in Gmail's Sent, in that thread, with the text the sheet showed; the card
+  reads "Sent." and is off, also after ACE is closed and opened. Then once more with flight mode switched on right
+  after the tap: the sheet says it is not sure, Gmail's Sent tells whether it went, and "Try again" never makes a
+  second mail.
+- P26. The switch (statement 4). With `ACE_MAIL_SEND=off` in Vercel and a redeploy, `GET <url>/api/health` shows
+  `"mail":"drafts"` and the sheet has "Save draft" and no "Send". Take the variable out again afterwards.
+- P27. The archive that goes on his phone (statement 10): `strings -a -arch all` on `ACE.app/ACE`,
+  `PlugIns/ACEShare.appex/ACEShare` and `PlugIns/ACEWidgets.appex/ACEWidgets`, searched for `-ACEMail`, `-ACEGoogle`,
+  `-ACEDeviceGmailApp`, `-ACEShare`, `-ACEDeviceWritten`, `4399` and `4391`: no hit.
+- P28. The mail card on his phone (note 24). With an account in Apple Mail, a mail card opens Apple's composer. With
+  no account in Apple Mail and the Gmail app installed, Gmail's compose screen opens with the subject and the text.
+  With neither, the sentence shows under the card.
+- P29. Disconnect (statements 1 and 11). After "Disconnect" in Settings, ACE is gone from his Google Account under
+  Security, "Your connections to third-party apps and services". After a restart of the phone, Gmail is still
+  connected without a sign-in.
+- P30. `ACE_TURN_SECRET` (P21) also signs the send ticket: with it missing, draft and send answer 503. Name and length
+  only.
+
+### Open findings (Stage 8)
+
+Not fixed here: each changes a contract shape or the plan, or needs a decision.
+
+| # | Severity | Where | What goes wrong | Proposed fix | Who decides |
+|---|---|---|---|---|---|
+| O23 | Medium | `ios/ACE/Mail/MailReplyModel.swift:127-131,298-316` | What the sheet's model remembers about a send is in memory only (note 34): the model held for its card, the text he locked, and the caution after a send with no answer. If ACE is closed or stopped between his tap on Send and the answer, or after "Not sure it went", the card is live again on the next start with nothing said. A tap opens a fresh sheet and makes a new draft, and Send then sends a second mail though the first may have gone. The server cannot tell: it is a new draft with a new ticket. A weak network is when he closes the app. | Keep a second list beside `ace.mail.sent`, for example `ace.mail.unsure` (button ids, the last 50). Write the id just before `mailSend` is called; take it out on an answer that says the draft was not sent; move it to `ace.mail.sent` on success and on `mail_gone`; leave it on the outcomes the model already calls unknown (`MailReplyModel.swift:357`). A card on the list opens its sheet with the caution and "Open Gmail". About 25 lines in `MailSentStore.swift` and `MailReplyModel.swift`, three cases in `MailReplyModelTests`, one line in 4.26; `-ACEMailSentReset` clears both lists. | Orchestrator; best before his first real send |
+| O24 | Low | `ios/ACE/Mail/MailSentStore.swift:14-24`, `ios/ACE/Screens/Thread/MessageViews.swift:340-341,349-357` | "Sent." is kept by button id alone, and the id is `mail:reply:{thread_id}:{hash of the text}`. A later card for the same thread with the same words (a second "Thanks, received.") is drawn off with "Sent." though it was never sent. Nothing is sent wrongly; he cannot send that reply from ACE. | Keep the message id with the button id, as `ace.device.written` does. Changes 4.26. | Orchestrator |
+| O25 | Low | `server/lib/assistant/prompt.ts:204-244`, `server/lib/assistant/live.ts:363-378` | The fence lasts for the turn that read outside text (notes 11 and 16). Two things outlive it. The assistant's reply, written from the masked mail or chat, is stored and replayed in later turns as ACE's own earlier words. And an item filed in that turn carries a title written from that text and stands in the state of every later turn. Later turns are not outside, so the change tools, the desk and the device card are open, and only the prompt stands between a sentence planted in a mail and a changed list. The replay patch `21c3e89` stops forged tags and drops the shared title; it does not judge words. No later turn can send a mail: that needs the sheet and his tap, and the recipient is the thread's own. | One decision with O4 and O16, for the desk, mail and shared text together: either replay the reply of an outside turn as a short placeholder ("[An answer about mail.]"), or keep the fence for the next turn as well. Both cost "remind me about that" right after a mail answer. | The owner |
+| O26 | Low | `ios/ACEKit/Sources/ACEKit/ShareInbox.swift:135-160`, `ios/ACE/Intents/AppHooks.swift:42-49,152-170` | A chat he let ACE read waits in `inbox.jsonl` in the App Group until a signed-in ACE loads. The 7-day limit is applied only then (the plan's T62 block says "on drain"), so a chat shared and not followed by an open of ACE stays in the file, and in the phone's backups, for as long as that lasts. Signing out removes the widget's snapshot and leaves the inbox. | Drop shared entries older than 7 days on every append as well, and drop the shared entries (not the plain items) when he signs out. About 15 lines in `ShareInbox.swift` and `AppHooks.swift`, two package tests, one line in 4.26. | Orchestrator |
+| O27 | Note | `ios/ACE/Intents/AppHooks.swift:102-112` | A shared turn that fails is put back and tried on every load for 7 days (note 38); his bubble appears and goes each time. A turn the server finished but whose answer did not arrive also counts as failed, so the next load sends the chat again and files its items a second time. Nothing leaves that he did not share. | A `tries` count on the inbox line. After the third failure drop the entry and say in Thread "ACE could not read the chat you shared. Share it again." Changes the inbox line of 4.26. | Orchestrator |
+| O28 | Note | `ios/ACE/Mail/GoogleKeychain.swift:25-49`, `ios/ACE/ChatGPT/ChatGPTKeychain.swift` | iOS keeps a Keychain item when its app is deleted. Deleting ACE without "Disconnect" leaves the Google refresh token (and the ChatGPT tokens) on the phone and alive at Google, and an ACE installed again finds them and is connected with no sign-in. No other app can read them. | On the first launch after an install (a flag in `UserDefaults`, which goes with the app), delete both records and revoke them, best effort. One new key. Until then the setup guide says to disconnect before deleting (hand-off). | Orchestrator |
+| O29 | Note | `ios/project.yml` (ACEShare, ACEWidgets) | Both extensions link the whole of ACEKit, so the code of `LiveAPI` and of the ChatGPT id-token check is inside their binaries, unreachable. "Makes no call" rests on reading every path and on the missing `NSURLSession` class reference (statement 9), not on the linker. | A second library product with the share and widget files only (`ShareInbox`, `ShareOffer`, `ShareText`, `SharedText`, `WhatsAppExport`, `ZipEntryReader`, `WidgetSnapshot`, the design tokens), linked by the extensions in place of ACEKit; then `nm -u` shows no `URLSession` symbol at all. It moves about eight files and touches `project.yml` and `Package.swift`. Not needed before publishing. | Orchestrator |
+| O30 | Note | `server/lib/mail/ticket.ts:40-41`, `server/lib/mail/gmail.ts:298-300` | The ticket is bound to the draft's id, not to its text. A draft changed in Gmail between ACE's draft call and its send (seconds; up to 10 minutes with "Try again") goes out as Gmail holds it, not as the sheet showed it. It takes someone or something else with write access to his mailbox in that window. | Accept. Closing it needs a seventh Gmail call (`drafts.get`) before the send and a hash of the mail in the ticket, which changes 4.19 and 4.21. | Orchestrator |
+| O31 | Note | `server/lib/mail/reply.ts:44-48,56-61` | A mail with a `Reply-To` is answered to that address (4.21), and the card in Thread shows only a masked name. The sheet shows the address in full, with the name the sender chose for it, and nothing says that it is not the address the mail came from: the usual trick of a forged invoice. He reads the To line before he sends. | A field on the answer of `mail/thread`, true when To is not the sender's own address, and one line in the sheet: "This reply goes to a different address than the sender's." Changes 4.21 and 4.26. | Orchestrator |
+| O32 | Low | `server/lib/desk/model.ts:25,51` | Outside this stage: the desk's mask has the gap that fix 2 closed for mail. A phone number in a desk task or note written with a typographic dash, a non-breaking hyphen or an unseen mark between its groups (`98123–45678`) reaches the model unmasked. Shown with a probe on this branch; a no-break space is already read as a space there. | Run the mail mask's fold on the line before the desk's patterns, with the vectors of `server/test/mail/mask.test.ts:183` on. Two files and a test. The fold also shows `10–12 Dec` as `10-12 Dec` on a desk card; decide whether that is wanted there. | Orchestrator |
+
+### Hand-offs
+
+Files other builders hold; nothing was changed in them. The plan lines are for the orchestrator.
+
+- PLAN PATCH: 4.23 gains a step between the cut and the link rule. "Fold: every horizontal white space other than
+  U+0020 (tab, U+00A0, U+1680, U+2000 to U+200A, U+202F, U+205F, U+3000) becomes a space. A run of marks that draw
+  nothing (U+00AD, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069, U+FEFF) is dropped when a
+  digit or `)` stands before it or a digit, `+` or `(` after it. A dash (U+2010 to U+2015, U+2212, U+FE58, U+FE63,
+  U+FF0D) becomes `-` when it stands inside a number: right after a digit or `)` with a digit after it (one space, dot
+  or bracket may come between), or after a digit and one space, dot or bracket with a digit or `(` right after it."
+  No existing vector changes; the new ones are in `server/test/mail/mask.test.ts:183` on.
+- PLAN PATCH: 4.26, the phone's client: "The app never follows a redirect from the ACE server. A 3xx answer is an
+  error with the code `server_error` and its status."
+- PLAN PATCH: KIT-OK now compiles two app files, `ios/ACE/Mail/MailReplyModel.swift` and
+  `ios/ACE/Mail/MailSentStore.swift`, through symbolic links in `ios/ACEKit/Tests/ACEKitTests/AppSources/`. A change
+  to what they need from `AppModel` has to be followed in the stub at the top of `MailReplyModelTests.swift`.
+- HAND-OFF: `docs/DEPLOY.md`, where the production address is checked, add: "The address in `ACE_BASE_URL` must answer
+  itself: `curl -s -o /dev/null -w '%{http_code}\n' <address>/api/health` prints `200`. The app does not follow
+  redirects, so an address that answers 301, 307 or 308 (a bare domain that forwards to `www`, `http` in place of
+  `https`) fails on every call."
+- HAND-OFF: `docs/SETUP.md`, the Gmail part, add: "Before you delete ACE from the phone, open Settings in ACE and tap
+  Disconnect under Gmail. iOS keeps a deleted app's sign-in, and Google would go on listing ACE under your
+  connections." (O28)
+- HAND-OFF: `docs/SETUP.md`, the Share to ACE part, add: "A chat you shared waits on the phone until you open ACE.
+  Open ACE soon after sharing." (O26)
+- HAND-OFF: `ios/ACEUITests/ShareChatTests.swift` (or `StageEightTests.swift`, whichever holds the live shared-chat
+  case by then): a second case of `testSharedChatIsReadOnce` (`ShareChatTests.swift:41`) whose seed is
+  `\u{202A}+91\u{00A0}98123\u{00A0}45678\u{202C}|8 Dec 09:22 \u{202A}+91\u{00A0}98123\u{00A0}45678\u{202C}: Invoice 0042 is still open\\n8 Dec 09:23 Ravi: ok`
+  and whose note is `[Shared: [number], 2 lines]`, with the same assertions (the note is in Thread, no text on the
+  screen holds `98123`, "Filed."). It covers fix 2 from the share seed to the stored message. Not added here: it
+  cannot be run without a simulator, and whether a launch argument carries those characters has to be seen there.
+
+### Commands run (Stage 8)
+
+| Command | Result |
+|---|---|
+| `cd server && pnpm vitest run` | `Test Files  66 passed (66)`, `Tests  1593 passed (1593)` |
+| `cd server && pnpm tsc --noEmit` | exit 0 |
+| `cd server && pnpm next build` | `Compiled successfully`, 24 API routes listed (the three under `/api/mail` among them), exit 0 |
+| `sh scripts/sync-fixtures.sh && swift test --package-path ios/ACEKit` | `Test run with 490 tests in 35 suites passed` and `Executed 75 tests, with 0 failures` (12 of the 490 are new: 1 in `LiveAPITests`, 11 in `MailReplyModelTests`) |
+| `cd ios && xcodegen generate --quiet && xcodebuild build -project ACE.xcodeproj -scheme ACE -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO` | `** BUILD SUCCEEDED **`, made after fix 1; no file the app is built from changed after it (`git diff --stat 5b81395 HEAD -- ios/ACE ios/ACEKit/Sources ios/ACEShare ios/ACEWidgets ios/project.yml ios/Config` is empty). No simulator was booted. |
+| `strings -a -arch all` on the Release app; `nm -u -arch arm64` on the two extension binaries and on the app's object files | Statements 9 and 10. |
+| Two local listeners and a small program using the real `LiveAPI` (fix 1) | Before: the second listener received `x-ace-mail` and the body, not the bearer. After: it received nothing and the call ended as `server_error` with the 3xx status. |
+| `PORT=4399 node scripts/google-standin.mjs` and `ACE_PORT=4173 ACE_GMAIL_BASE=http://127.0.0.1:4399 sh scripts/dev.sh`, then `curl` | The walks of statements 2, 4, 5, 6 and 7. Stand-in counts at the end of the reply walk: 1 draft, 1 mail sent, `direct_sends` 0, `forbidden_calls` 0, `token_in_url` 0. Both stopped by port afterwards; the token file was deleted. |
+| The new tests against the old code | Fix 1: `redirectRefused` fails (two hosts reached). Fix 2: 24 mask cases fail. Fix 3: with one run held for 400 ms the old checks fail. `MailReplyModelTests`: with `await Task.yield()` planted in `send()`, `doubleTap` and `sendThenSave` fail. `f815da6`: fails with a fifteenth tool planted. `7a33d07`: two tests fail with a second caller of `sendDraft` planted. Each planted change was taken out again. |
+
+Seen once: `server/test/store/contract.test.ts` ("can run twice on the same user and store") failed in one full run
+while the Mac was busy, passed alone and in every full run after it. Its cause was not looked into.
+
+The UI suite was not run here, and no UI test was added. The orchestrator runs UI-ALL. Fix 1 is under every call of
+every class that talks to the local server (the ones that read `TEST_RUNNER_ACE_LIVE_URL`: `LiveLocalTests`,
+`MailReplyTests`, `MailConnectTests`, `ShareChatTests`, `DeviceNoteTests`, `ChatGPTTests`, `ControlsTests`,
+`VoiceModeTests`, `StageSevenTests`, and T71's `StageEightTests`); the local server answered no redirect in the walks
+here. Fix 2 changes what the stub and the model read of a shared chat, so `ShareChatTests` and the shared-chat cases
+of `StageEightTests` are the ones to watch.

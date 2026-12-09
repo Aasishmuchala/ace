@@ -9,6 +9,22 @@ const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 const GSTIN = /(?<![A-Za-z0-9])\d{2}[A-Za-z]{5}\d{4}[A-Za-z][A-Za-z0-9][Zz][A-Za-z0-9](?![A-Za-z0-9])/g;
 const PAN = /(?<![A-Za-z0-9])[A-Za-z]{5}\d{4}[A-Za-z](?![A-Za-z0-9])/g;
 
+/**
+ * Before any rule, so that every rule below reads one kind of space and one kind of hyphen: a number written as
+ * `+91 98123 45678` with no-break spaces (WhatsApp's own way for a contact he has not saved) is the same number.
+ * - a white space that is not U+0020 or a line break (tab, the no-break spaces, the other space separators) is a space;
+ * - a hyphen or dash that is not `-` (U+2010 to U+2015, the minus sign, the small and full-width hyphens) is `-`
+ *   where it could be part of a number run: between two digits, with at most one space, dot or bracket beside it.
+ *   A dash between words stays as it is written;
+ * - a run of marks that draw nothing (soft hyphen, zero-width marks, direction marks, word joiner, byte-order mark)
+ *   is dropped where it stands after a digit or a closing bracket, or before a digit, a `+` or an opening bracket.
+ *   Elsewhere it stays: between letters and in an emoji it changes what is drawn.
+ */
+const WIDE_SPACE = /[\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g;
+const DASH = String.raw`[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]`;
+const WIDE_DASH = new RegExp(String.raw`(?<=[\d)])${DASH}(?=[ .()]?\d)|(?<=\d[ .()])${DASH}(?=[\d(])`, 'g');
+const UNSEEN = /[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/g;
+
 /** A link runs up to the next space, quote, bracket or angle bracket. */
 const LINK = /(?:https?:\/\/|(?<![A-Za-z0-9.@-])www\.)[^\s"'<>[\](){}]+/gi;
 /** A whole token of more than 100 non-space characters. */
@@ -44,6 +60,18 @@ function shapeRanges(s: string): [number, number][] {
 const isLetter = (c: string | undefined): boolean => c !== undefined && /\p{L}/u.test(c);
 const isDigit = (c: string | undefined): boolean => c !== undefined && c >= '0' && c <= '9';
 
+/** The first step of `maskText` after the cut: one space, one hyphen, no unseen mark beside a digit. */
+function fold(s: string): string {
+  const t = s.replace(WIDE_SPACE, ' ');
+  return t
+    .replace(UNSEEN, (run, off: number) => {
+      const before = t[off - 1];
+      const after = t[off + run.length];
+      return isDigit(before) || before === ')' || isDigit(after) || after === '+' || after === '(' ? '' : run;
+    })
+    .replace(WIDE_DASH, '-');
+}
+
 /** Rule 6b on the stretch s[from, to); "touches" is judged against the whole text. */
 function maskStretch(s: string, from: number, to: number): string {
   return s.slice(from, to).replace(RUN, (run, off: number) => {
@@ -77,9 +105,9 @@ function maskCodes(line: string): string {
   return line.replace(CODE_RUN, (m, off: number) => (shapes.some(([a, b]) => off < b && off + m.length > a) ? m : '[code]'));
 }
 
-/** Masks outside text for a model. Order as 4.23: cut, link, long, email, tax id, number, code. */
+/** Masks outside text for a model. Order as 4.23: cut, one space and one hyphen, link, long, email, tax id, number, code. */
 export function maskText(s: string): string {
-  let t = s.slice(0, MASK_INPUT_MAX);
+  let t = fold(s.slice(0, MASK_INPUT_MAX));
   t = t.replace(LINK, '[link]').replace(LONG, '[long]').replace(EMAIL, '[email]').replace(GSTIN, '[tax id]').replace(PAN, '[tax id]');
   return maskNumbers(t).split('\n').map(maskCodes).join('\n');
 }
