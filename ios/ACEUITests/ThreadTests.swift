@@ -111,7 +111,7 @@ final class ThreadTests: XCTestCase {
         field.typeText("Call the bank")
         let send = app.buttons["thread.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
-        send.tap()
+        send.tapWhenReady()
 
         let bubble = text(app, "Call the bank")
         XCTAssertTrue(bubble.waitForExistence(timeout: 5), "user bubble appended")
@@ -133,7 +133,7 @@ final class ThreadTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("Call the bank")
-        app.buttons["thread.send"].tap()
+        app.buttons["thread.send"].tapWhenReady()
         XCTAssertTrue(text(app, "Call the bank").waitForExistence(timeout: 5), "bubble shows at once")
         let retry = app.buttons["thread.retry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
@@ -155,7 +155,7 @@ final class ThreadTests: XCTestCase {
         XCTAssertTrue(element(app, "thread.message.msg-thread-06").waitForExistence(timeout: 30))
         field.tap()
         field.typeText("Call the bank")
-        app.buttons["thread.send"].tap()
+        app.buttons["thread.send"].tapWhenReady()
         XCTAssertTrue(text(app, "Call the bank").waitForExistence(timeout: 5), "bubble shows at once")
         XCTAssertFalse(text(app, "Filed.").exists, "the bubble came before the reply")
         XCTAssertTrue(element(app, "thread.awaiting").waitForExistence(timeout: 5), "pulsing ACE while waiting")
@@ -189,7 +189,7 @@ final class ThreadTests: XCTestCase {
         stop.tap()
         XCTAssertTrue(app.buttons["thread.send"].waitForExistence(timeout: 5), "words land in the field")
         XCTAssertEqual(composer(app).value as? String, "Call the bank")
-        app.buttons["thread.send"].tap()
+        app.buttons["thread.send"].tapWhenReady()
         XCTAssertTrue(text(app, "Filed.").waitForExistence(timeout: 5))
     }
 

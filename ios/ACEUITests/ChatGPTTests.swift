@@ -314,7 +314,7 @@ final class ChatGPTTests: XCTestCase {
         field.typeText(words)
         let send = app.buttons["thread.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
-        send.tap()
+        send.tapWhenReady()
         XCTAssertTrue(text(app, words).waitForExistence(timeout: 5), "his bubble")
     }
 

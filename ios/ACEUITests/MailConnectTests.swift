@@ -284,7 +284,7 @@ final class MailConnectTests: XCTestCase {
         field.typeText(words)
         let send = app.buttons["thread.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
-        send.tap()
+        send.tapWhenReady()
     }
 
     private func composer(_ app: XCUIApplication) -> XCUIElement {

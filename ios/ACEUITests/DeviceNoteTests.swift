@@ -129,7 +129,7 @@ final class DeviceNoteTests: XCTestCase {
         field.typeText(words)
         let send = app.buttons["thread.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
-        send.tap()
+        send.tapWhenReady()
         let bubble = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", words)).firstMatch
         XCTAssertTrue(bubble.waitForExistence(timeout: 5), "his bubble")
     }
