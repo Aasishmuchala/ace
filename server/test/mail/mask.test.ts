@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { maskText } from '../../lib/mail';
+import { displayName, maskText } from '../../lib/mail';
+import { sharedBlock } from '../../lib/mail/shared';
 
 const x = (n: number) => 'x'.repeat(n);
 
@@ -151,6 +152,64 @@ describe('maskText rule revision 3', () => {
   });
 });
 
+// Spaces and dashes that are not the keyboard's own. WhatsApp writes a contact he has not saved as
+// U+202A, the number with no-break spaces, U+202C; mail and web pages hold no-break and thin spaces and dashes.
+const wide: [string, string][] = [
+  ['8 Dec 09:22 \u202a+91\u00a098123\u00a045678\u202c: Invoice 0042 is still open', '8 Dec 09:22 [number]: Invoice 0042 is still open'],
+  ['Call me on 98123\u00a045678 or +91\u201198123\u201145678.', 'Call me on [number] or [number].'],
+  ['+91\u202f98123\u202f45678', '[number]'],
+  ['+44\u20097700\u2009900123', '[number]'],
+  ['+91\u200798123\u200745678', '[number]'],
+  ['98123\t45678', '[number]'],
+  ['98123\u201345678 and 98123\u221245678', '[number] and [number]'],
+  ['Landline (080)\u00a02345\u00a06789, short 2345\u00a06789', 'Landline [number], short [number]'],
+  ['Landline (080)\u200e 2345 6789', 'Landline [number]'],
+  ['98123\u200b45678', '[number]'],
+  ['98\u200d123\u200d45678', '[number]'],
+  ['98123\u00ad45678', '[number]'],
+  ['@\u2068+91 98123 45678\u2069 please call', '@[number] please call'],
+  ['Your OTP is 482\u00a0913.', 'Your OTP is [code].'],
+  ['WhatsApp code 482\u2011913', 'WhatsApp code [code]'],
+  ['one\u00a0time password: 4821', 'one time password: [code]'],
+  ['one\u2011time 123456', 'one\u2011time 123456'],
+  ['mail\u00a0ravi.k@studio.example', 'mail [email]'],
+  ['Due\u00a02026-12-10, paid\u00a012500000 on 08.12.2026', 'Due 2026-12-10, paid 12500000 on 08.12.2026'],
+  ['Room\u00a012, 3\u202fpm, 45\u00a0min', 'Room 12, 3 pm, 45 min'],
+  ['Mon\u2013Fri, 10:30\u201311:30', 'Mon\u2013Fri, 10:30-11:30'],
+  ['Interview \u2014 Thursday? Phase 2 \u2014 2026', 'Interview \u2014 Thursday? Phase 2 \u2014 2026'],
+  ['98123 \u201345678 and (080)\u20132345 6789', '[number] and [number]'],
+  ['\u0915\u094d\u200d\u0937 and \u{1f468}\u200d\u{1f469}', '\u0915\u094d\u200d\u0937 and \u{1f468}\u200d\u{1f469}'],
+];
+describe('maskText reads every space as a space and every dash as a hyphen (T72)', () => {
+  it.each(wide)('%j', (input, output) => {
+    expect(maskText(input)).toBe(output);
+  });
+  it.each(wide)('twice changes nothing more: %j', (input) => {
+    expect(maskText(maskText(input))).toBe(maskText(input));
+  });
+  it('keeps line breaks, so a code word still counts for its own line only', () => {
+    expect(maskText('Your code is\u00a04821\nOrder\u00a04821\r\nx')).toBe('Your code is [code]\nOrder 4821\r\nx');
+  });
+  it('a shared chat whose sender is an unsaved number, and a sender name that is one, reach a model masked', () => {
+    const who = '\u202a+91\u00a098123\u00a045678\u202c';
+    const { block, note } = sharedBlock({ from: 'whatsapp', title: who, text: `8 Dec 09:22 ${who}: call me\n8 Dec 09:23 Ravi: ok` });
+    expect(block).toBe('<shared from="whatsapp" title="[number]">\n8 Dec 09:22 [number]: call me\n8 Dec 09:23 Ravi: ok\n</shared>');
+    expect(note).toBe('[Shared: [number], 2 lines]');
+    expect(displayName(`"${who}" <x@y.example>`)).toBe('[number]');
+  });
+  it('no digit of such a number is left, whatever stands between its groups', () => {
+    const between = ['\u00a0', '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008',
+      '\u2009', '\u200a', '\u202f', '\u205f', '\u3000', '\t', '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015', '\u2212',
+      '\ufe58', '\ufe63', '\uff0d', '\u00ad', '\u200b', '\u200c', '\u200d', '\u200e', '\u200f', '\u202a', '\u202c', '\u2060', '\u2066',
+      '\u2069', '\ufeff', '\u00a0\u200e', '\u200e\u00a0', '\u2013\u00a0', '\u00a0\u2013', '\u200e\u2013\u200e'];
+    for (const b of between) {
+      const out = maskText(`Ph +91${b}98123${b}45678 now`);
+      expect(out, JSON.stringify(b)).toContain('[number]');
+      expect(out, JSON.stringify(b)).not.toMatch(/\d/);
+    }
+  });
+});
+
 describe('maskText speed', () => {
   it('masks 8000 letters and 80 dotted words in under 200 ms together', () => {
     const words = Array.from({ length: 80 }, (_, i) => `word${i}`).join('.');
@@ -178,6 +237,10 @@ describe('maskText speed', () => {
       '1:'.repeat(4000),
       '12:30 '.repeat(1300),
       '1.2.'.repeat(2000),
+      '\u200b'.repeat(8000),
+      '9\u200b'.repeat(4000),
+      '1\u00a0'.repeat(4000),
+      '\u2013\u200e'.repeat(4000),
     ];
     const t0 = performance.now();
     for (const s of shapes) maskText(s);
