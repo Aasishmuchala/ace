@@ -76,6 +76,37 @@ Order of the release (T54), from a clean tree (`git status --porcelain server` p
 5. With `B=https://ace-inky-six.vercel.app`, never signing in and never sending a real token: `curl -s $B/api/health` holds `"store":"supabase"`, `"access":"session"`, `"assistant":"none"`; `$B/api/state` answers 401; `POST $B/api/assistant/turn` with no session answers 401; `POST $B/api/dev/reset` answers 404; `$B/api/cron/brief` with the ops secret answers 503; `POST $B/api/assistant/turn/continue` with the bearer `dev` answers 401. The dated result lines go under this list.
 6. Then the owner follows `docs/SETUP.md` (T55). The orchestrator counts the rows of `auth.users` before his step 2 (no account) and after it (exactly one confirmed), counts only, never an address.
 
+## Gmail and shared chats (Stage 8)
+
+No Google secret exists on the server, and none is ever added. His Google client is an iOS client, which has no
+client secret; the sign-in and its refresh token stay on the phone (Keychain). The phone lends the server a one-hour
+access token in the header `x-ace-mail` on six routes only (CONTRACT 4.18); the server uses it for that request's
+Gmail calls and never logs, stores, returns or signs it. The server calls only the six Gmail calls of CONTRACT 4.19,
+always at `https://gmail.googleapis.com` with the Supabase store. No new table, no migration.
+
+Settings (Production, names only):
+
+| Setting | Needed for | Value |
+|---|---|---|
+| `ACE_MAIL_SEND` | optional | Unset (or anything but `off`): the reply sheet has Send. `off`: Send is removed and replies are only saved as Gmail drafts; `POST /api/mail/send` answers 409 `mail_send_off` before any Gmail call. The fallback if Send misbehaves on the real Gmail: one setting, no new build. |
+| `ACE_TURN_SECRET` | the send ticket (already needed by the relay, section above) | Draft and send answer 503 `not_ready` without it. |
+| `ACE_GMAIL_BASE` | never in production | Local only: the Google stand-in's address, honoured only with the memory store and only as `http://127.0.0.1:<port>`. `vercel env ls production --scope sthyra1` must not list it. |
+
+`GET /api/health` shows `mail`:
+
+- `ready`: reading, drafts and Send work.
+- `drafts`: `ACE_MAIL_SEND=off`; reading and drafts work, Send is gone.
+- `off`: a Supabase server with no usable `ACE_TURN_SECRET`; reading works, draft and send answer 503 `not_ready`.
+
+The mail routes `POST /api/mail/thread`, `/api/mail/draft` and `/api/mail/send` take his app session only (a connector
+key or no session gets 401); with a session but no `x-ace-mail` header they answer 409 `mail_not_connected`. Shared
+text (a WhatsApp chat he lets ACE read) arrives as `shared` on `POST /api/assistant` and `/api/assistant/turn`
+(CONTRACT 4.24): masked, read in that turn only, never stored; the stored message keeps only
+`[Shared: {title}, {n} lines]`. Group M of the evals (section "Checks") is the live check of the mail tools.
+
+The release and its checks are T73 (STAGE8): `curl -s $B/api/health` holds `"mail":"ready"` (or `"drafts"`), and the
+three mail routes with no session answer 401. Its dated result lines go under this paragraph.
+
 ## Checks
 
 Four checks run against production. No results are recorded here yet; each run adds its result under its own heading.

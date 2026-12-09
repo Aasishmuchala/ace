@@ -145,19 +145,24 @@ final class ThreadTests: XCTestCase {
         XCTAssertTrue(text(app, "Call the bank").exists)
     }
 
+    /// The reply is held back 8 seconds (`-ACEFixtureDelay`, which also holds the first load), so a loaded Mac has
+    /// room: the bubble and the pulsing mark must each show while "Filed." is still absent, then "Filed." arrives and
+    /// the mark goes.
     func testPendingShowsPulsingMark() {
-        let app = launch(["-ACEFixtureDelay", "3"])
+        let app = launch(["-ACEFixtureDelay", "8"])
         let field = composer(app)
-        XCTAssertTrue(field.waitForExistence(timeout: 15))
-        XCTAssertTrue(element(app, "thread.message.msg-thread-06").waitForExistence(timeout: 10))
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        XCTAssertTrue(element(app, "thread.message.msg-thread-06").waitForExistence(timeout: 30))
         field.tap()
         field.typeText("Call the bank")
         app.buttons["thread.send"].tap()
-        XCTAssertTrue(text(app, "Call the bank").waitForExistence(timeout: 2), "bubble shows at once")
-        XCTAssertTrue(element(app, "thread.awaiting").waitForExistence(timeout: 2), "pulsing ACE while waiting")
-        XCTAssertTrue(text(app, "Filed.").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "Call the bank").waitForExistence(timeout: 5), "bubble shows at once")
+        XCTAssertFalse(text(app, "Filed.").exists, "the bubble came before the reply")
+        XCTAssertTrue(element(app, "thread.awaiting").waitForExistence(timeout: 5), "pulsing ACE while waiting")
+        XCTAssertFalse(text(app, "Filed.").exists, "the mark pulsed while the reply was still on its way")
+        XCTAssertTrue(text(app, "Filed.").waitForExistence(timeout: 30))
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: element(app, "thread.awaiting"))
-        wait(for: [gone], timeout: 5)
+        wait(for: [gone], timeout: 10)
     }
 
     func testMicWithoutVoiceOpensKeyboard() {

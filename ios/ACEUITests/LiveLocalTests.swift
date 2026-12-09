@@ -4,20 +4,23 @@ import XCTest
 /// same screen on the bundled design fixture: the count, the summary, the day line and every text in the rows card.
 ///
 /// The server address is the test runner's `ACE_LIVE_URL` (pass `TEST_RUNNER_ACE_LIVE_URL=http://localhost:4135` to
-/// `xcodebuild`), default `http://localhost:4127`. The test resets the design seed first and launches the app with
-/// `-ACENow 2026-12-07T02:30:00Z` (the sample day's 08:00 IST) and `-ACENoCalendar` (otherwise the simulator's empty
-/// calendar would replace the sample day's meetings). Skipped when the server does not answer.
+/// `xcodebuild`); there is no default address, so the owner's demo server is never called. The test resets the design
+/// seed first and launches the app with `-ACENow 2026-12-07T02:30:00Z` (the sample day's 08:00 IST) and
+/// `-ACENoCalendar` (otherwise the simulator's empty calendar would replace the sample day's meetings). Skipped when
+/// the variable is missing or empty, or when the server does not answer.
 @MainActor
 final class LiveLocalTests: XCTestCase {
     private static let now = "2026-12-07T02:30:00Z"
 
-    private var baseURL: URL {
-        let raw = ProcessInfo.processInfo.environment["ACE_LIVE_URL"].flatMap { $0.isEmpty ? nil : $0 }
-        return URL(string: raw ?? "http://localhost:4127")!
-    }
+    private var baseURL: URL!
 
     override func setUp() async throws {
         continueAfterFailure = false
+        guard let base = ProcessInfo.processInfo.environment["ACE_LIVE_URL"]
+            .flatMap({ $0.isEmpty ? nil : URL(string: $0) }) else {
+            throw XCTSkip("Set TEST_RUNNER_ACE_LIVE_URL to the local server")
+        }
+        baseURL = base
         guard await serverAnswers() else {
             throw XCTSkip("No local server at \(baseURL.absoluteString) (start scripts/dev.sh)")
         }

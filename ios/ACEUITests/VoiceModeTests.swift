@@ -4,16 +4,13 @@ import XCTest
 /// shows each sentence in the hidden `voice.spoken`). No microphone, no audio session.
 ///
 /// The first test runs against the local server (`scripts/dev.sh`: memory store, stub assistant, bearer "dev"; pass
-/// `TEST_RUNNER_ACE_LIVE_URL=http://localhost:4156` to `xcodebuild`) and is skipped when it does not answer; the
-/// others run on the bundled design fixture.
+/// `TEST_RUNNER_ACE_LIVE_URL=http://localhost:4156` to `xcodebuild`) and is skipped when the variable is missing or
+/// empty (there is no default address) or the server does not answer; the others run on the bundled design fixture.
 @MainActor
 final class VoiceModeTests: XCTestCase {
     private static let now = "2026-12-07T02:30:00Z"
 
-    private var baseURL: URL {
-        let raw = ProcessInfo.processInfo.environment["ACE_LIVE_URL"].flatMap { $0.isEmpty ? nil : $0 }
-        return URL(string: raw ?? "http://localhost:4127")!
-    }
+    private var baseURL: URL!
 
     override func setUp() {
         continueAfterFailure = false
@@ -55,6 +52,11 @@ final class VoiceModeTests: XCTestCase {
     // MARK: (1) A spoken sentence is filed and answered aloud (local server)
 
     func testTalkFilesAndAnswers() async throws {
+        guard let base = ProcessInfo.processInfo.environment["ACE_LIVE_URL"]
+            .flatMap({ $0.isEmpty ? nil : URL(string: $0) }) else {
+            throw XCTSkip("Set TEST_RUNNER_ACE_LIVE_URL to the local server")
+        }
+        baseURL = base
         guard await serverAnswers() else {
             throw XCTSkip("No local server at \(baseURL.absoluteString) (start scripts/dev.sh)")
         }
