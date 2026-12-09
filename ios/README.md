@@ -176,13 +176,52 @@ final class TodayTests: XCTestCase {
 }
 ```
 
-Launch arguments: `-ACEFixture <name>` (bundled `state.<name>.json`, messages from `messages.design.json`; no
-network, dev session), `-ACEScreen brief|thread|today|people`, `-ACEFixtureFail complete,send` (those ops fail
-with `server_error`, to test revert and retry), `-ACEFixtureDelay 1.5` (every fixture call waits), `-ACEBaseURL
-<url>` and `-ACENow <ISO>` (live mode; `x-ace-now` for the local server), `-ACESpecimen` (the token proof
-sheet). `FixtureAPI` applies `complete`, `reopen` and `decide` to its copy (done flag, `progress_label`,
-`all_done`, `can_day_change`, brief count, decided row); `send` answers "Filed."; other ops return the state
-unchanged.
+Launch arguments (all Debug-only). A Release build reads no launch argument: `LaunchOptions.current` is built from
+an empty list there, and every other switch below is read inside `#if DEBUG` code (or a file that is left out of
+Release), so none of them can point a Release build at another server, lend it a token or reset anything. Only the
+names of the fixture switches read through `LaunchOptions` stay in the Release binary as text, and the only
+dash-prefixed one there is `-ACEFixtureDelay` (STAGE8 build-log note 23); none is acted on.
+
+| Switch | What it does |
+|---|---|
+| `-ACEFixture <name>` | No network: serves the bundled `state.<name>.json` with its messages (`messages.design.json` unless `messages.<name>.json` exists); dev session. |
+| `-ACEFixtureFail <op,op,...>` | In fixture mode those ops fail with `server_error` (also `send`, `mail_thread`, `mail_draft`, `mail_send`), to test revert and retry. |
+| `-ACEFixtureDelay <seconds>` | In fixture mode every call waits this long (the first load too). |
+| `-ACEScreen brief\|thread\|today\|people` | The screen shown first. |
+| `-ACEBaseURL <url>` | Live mode against this server (the local `scripts/dev.sh` one in tests). |
+| `-ACENow <ISO>` | Sent as `x-ace-now` (the local memory server only; production ignores it). |
+| `-ACENoCalendar` | No calendar source, so the simulator's empty calendar does not replace the sample day's meetings. |
+| `-ACECalendarSeed HH:MM-HH:MM` | Puts one event "ACE seed" today in the simulator's calendar before the first upload. |
+| `-ACESpecimen` | Shows the type and token proof sheet instead of the app (`scripts/shots.sh specimen`). |
+| `-ACEPushTest` | With the dev session, registers for push as a real session would (`PushLocalTests`). |
+| `-ACEOpenURL <url>` | Routes that `ace://` link once, after the first load. |
+| `-ACESignInStub` | Signed out, with an in-app stub server; one made-up email and password sign in. |
+| `-ACESignUpStub confirm\|owned\|instant` | With the sign-in stub: how sign-up answers. |
+| `-ACEStubServer 401` | With the sign-in stub: every request answers 401 one second after it starts. |
+| `-ACEThreadVoice fake\|listening` | Thread's composer uses a fake voice engine (`listening` starts at once). |
+| `-ACEThreadDraft <text>` | Thread's composer opens typing this text. |
+| `-ACEVoiceMode fake` | Voice mode uses the scripted engine and the silent speech output (hidden `voice.spoken`); Thread shows Talk. |
+| `-ACEVoiceScript "<a>\|<b>"` | What the scripted engine "hears", one utterance per turn. |
+| `-ACEVoiceDuplex` | The scripted engine listens while ACE speaks. |
+| `-ACEVoiceLive` | The real speech engine in the simulator (it opens the Mac's microphone). |
+| `-ACEDeviceFake` | Recorders replace Reminders, Calendar, the composers and link opening (hidden `device.last`). |
+| `-ACEDeviceDeny` | With `-ACEDeviceFake`: every recorder answers as if access were refused or the app missing. |
+| `-ACEDeviceGmailApp` | With `-ACEDeviceFake`: the mail composer cannot send and the Gmail app's link opens (contract 4.26). |
+| `-ACEDeviceWrittenReset` | Forgets at launch which reminder and calendar cards already wrote (`ace.device.written`). |
+| `-ACEOpenAIBase <url>` | The ChatGPT sign-in and model calls go to the OpenAI stand-in. |
+| `-ACEChatGPTReset` | Forgets the ChatGPT record when it is first read. |
+| `-ACEGoogleBaseURL <url>` | Both Google sign-in hosts become the Google stand-in. |
+| `-ACEGoogleClientID <id>` | Replaces the build's Google client id (an invalid one gives "Gmail is not set up in this build."). |
+| `-ACEGoogleKeychainReset` | Forgets the Gmail record (Keychain) when the session starts. |
+| `-ACEMailAccessToken <token>` | Lends this Gmail access token with no sign-in, never refreshed (a stand-in token in tests). |
+| `-ACEMailSentReset` | Forgets at launch which reply cards were sent (`ace.mail.sent`). |
+| `-ACEShareSeed <text>` | Adds one item entry to the share inbox at launch. |
+| `-ACEShareChatSeed <title>\|<text>` | Adds one WhatsApp chat to the share inbox at launch; in the text the two characters `\n` stand for a line break. |
+
+`ACEBaseURL`, `ACEGoogleClientID`, `ACEPush`, `ACESupabaseURL` and `ACESupabasePublishableKey` are also Info.plist keys
+the build writes from the xcconfig files; those are build settings, not launch arguments. `FixtureAPI` applies
+`complete`, `reopen` and `decide` to its copy (done flag, `progress_label`, `all_done`, `can_day_change`, brief
+count, decided row); `send` answers "Filed."; other ops return the state unchanged.
 
 ## Project generation
 

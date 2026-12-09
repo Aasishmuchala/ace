@@ -11,7 +11,7 @@ Two rules for every step:
   sure no password is visible in it.
 
 What you need: the iPhone, its cable, the Mac with the ACE folder on the Desktop, your Apple ID, an email address you
-can open on the iPhone, and your ChatGPT login.
+can open on the iPhone, your ChatGPT login, and for step 7 the Google account whose mail ACE should read.
 
 ---
 
@@ -214,9 +214,181 @@ Tell the orchestrator: which extras you added, and anything that looked wrong.
 
 ---
 
+## 7. Connect Gmail
+
+This lets ACE read the mail that waits on you and write replies. A reply leaves only when you tap **Send** in ACE.
+Your Google sign-in stays on the iPhone; ACE's server never keeps it.
+
+It has three parts. Part A is on the Mac and can be done any time. Parts B and C are on the iPhone and come after the
+orchestrator has put a new build with your Google client on it.
+
+### A. Make your Google client (on the Mac, about 5 minutes)
+
+1. In the browser, sign in to Google as the account whose mail ACE should read (your company Gmail).
+2. Open **console.cloud.google.com/auth/overview/personal**. If Google asks you to make a project first, make one with
+   any name (no billing is needed) and accept the terms.
+3. Choose the platform **iOS**. In **Bundle ID** type `com.aasish.ace`. Leave **App Store ID** and **Team ID** empty.
+4. Tick the box **Use this client for an AI-powered agent**. Why: ACE is an assistant that acts on your mail, and
+   Google asks apps like that to say so. This box cannot be changed after the client is made.
+5. Continue. Google shows the new client.
+6. Copy the **Client ID** (a long name that ends in `.apps.googleusercontent.com`) and send it to the orchestrator.
+   It is public, so it is safe to send. An iPhone client has no secret. If any page shows something called a secret,
+   do not copy it and do not send it.
+
+What you see: a page that says the client was made, with its Client ID.
+
+If it does not work:
+
+- The page says **Some requested APIs could not be auto-enabled**: in the left menu open **APIs & Services**,
+  **Library**, search **Gmail API**, open it and press **Enable**.
+- **Personal** is not offered (the page asks you to choose an audience instead): with your company mailbox choose
+  **Internal**. With a personal Gmail choose **External**; then on the **Audience** page press **Publish app**, so it
+  says **In production**. Never leave it in **Testing**: the sign-in would stop every 7 days.
+- Anything else: take a screenshot of the page and send it.
+
+Tell the orchestrator: the Client ID, and nothing else from Google. It puts the Client ID into ACE, and you run ACE
+from Xcode again as in step 1 (step 1, items 6 and 7).
+
+### B. Connect (on the iPhone, one minute)
+
+1. In ACE, tap **ACE** at the top of the screen. Settings opens. Scroll to **Gmail**. It says "ACE reads the mail that
+   waits on you and writes replies. Nothing is sent until you tap Send." Tap **Connect Gmail**.
+2. The iPhone asks whether ACE may use "google.com" to sign in. Tap **Continue**.
+3. Google's page opens. Choose your account (sign in if it asks).
+4. If Google shows **Google hasn't verified this app** (only with the External choice above): tap **Advanced**, then
+   **Go to ACE**.
+5. Google lists what ACE asks for. Tick **both** Gmail boxes (read your mail; manage drafts and send), then tap
+   **Continue**.
+6. The page closes by itself. Settings now shows **Connected** and your address, and a **Disconnect** button.
+
+If it does not work:
+
+- **Sign-in was cancelled.**: you closed the page or declined. Tap **Connect Gmail** again.
+- **Gmail signed in, but a box was left unticked. Try again and allow both.**: tap **Connect Gmail** again and tick
+  both Gmail boxes. ACE keeps nothing from a sign-in with a box left empty.
+- **That did not work. Try again.**: try once more. If it repeats, take a photo of the screen.
+- **Gmail is not set up in this build.** and no button: the build on the phone does not hold your Client ID yet. Tell
+  the orchestrator that sentence.
+- Google's own page says your organisation's admin has to allow the app, or that access is blocked (company mailbox
+  only): this is your company's Google Workspace admin's to lift, not yours and not ACE's. The admin opens the Google
+  Admin console, **Security**, **Access and data control**, **API controls**, **Manage App Access**, **Configure new
+  app**, searches for your Client ID, and sets **Access to Google data** to **Trusted**. Then tap **Connect Gmail**
+  again. Tell the orchestrator if the admin needs the Client ID; it is the same one you sent.
+
+Tell the orchestrator: "Gmail connected", or the sentence ACE (or Google's page) showed.
+
+### C. Try it (on the iPhone, a few minutes)
+
+1. In Thread type **What mail is waiting?** ACE lists the unread mail that needs you, sender and subject, with the
+   line **Gmail · just now** under it. Promotions, social mail and updates are left out.
+2. Then **Read the first one.** ACE tells you what it says.
+3. Start with a reply to yourself, so a mistake goes nowhere: send yourself a mail from Gmail, ask ACE again what is
+   waiting, then say **Reply that I got it**. ACE shows a card with **Reply to**, **Subject** and **Says**, and a
+   button **Review reply**.
+4. Tap **Review reply**. The reply sheet shows who it goes to (the real address, worked out from the mail itself), the
+   subject and the text. Change the text if you like. If the mail had other people on it, **Also to the (n) others**
+   adds them; it is off unless you switch it on.
+5. Tap **Send**. ACE says **Sent.** Open Gmail: the reply is in the same conversation. Back in Thread the card says
+   **Sent.** and its button no longer works.
+6. **Save as draft** instead of Send puts the reply in Gmail's drafts and sends nothing (**Saved in Gmail drafts.**,
+   then **Open Gmail**).
+
+How sending works, said plainly:
+
+- A reply leaves only when you tap **Send** in the reply sheet. ACE never sends by itself, never by voice (saying
+  "Review reply" in Talk opens nothing; tap it on the screen), and never from a reply you did not see.
+- One tap sends one mail, once. If ACE says **Gmail did not answer. Try again.** or **Not sure it went. Check Sent in
+  Gmail before trying again.**, you may tap **Try again**: it repeats the same draft, so it can never send a second
+  copy.
+- If the sheet says **That draft is gone. If it was sent, it is in Sent in Gmail.**, look in Gmail's **Sent** before
+  you write the reply again.
+- If it says **An earlier try may have gone out. Check Sent in Gmail before sending again.**, do the same.
+
+If it does not work:
+
+- **Gmail is not connected. Connect it in Settings.** or **Gmail is disconnected. Connect it again in Settings.**: open
+  Settings and tap **Connect Gmail** again. It also happens when you are asked to sign in to ACE again: signing out
+  of ACE (or ACE ending your session) disconnects Gmail too, and you tap **Connect Gmail** once more after signing in.
+- **Your Google Workspace admin has turned off Gmail for apps. Ask them to allow ACE.** (company mailbox only): your
+  company's admin lifts this, as in part B above. You do not need to connect again.
+- **The Gmail API is off in your Google project. Turn it on, then try again.**: on the Mac, in Google's console, open
+  **APIs & Services**, **Library**, **Gmail API**, **Enable**.
+- **Gmail did not allow this. Connect it again and allow both boxes.**: tap **Disconnect**, then **Connect Gmail**, and
+  tick both boxes.
+- Google refuses the Gmail calls in any other way after you ticked the agent box in part A: stop and tell the
+  orchestrator the sentence. Do not make a second client without the box ticked yourself.
+- **Gmail is busy. Try again in a minute.**: wait a minute.
+- A reply went to the wrong conversation, or arrived from an address you did not expect: tell the orchestrator.
+
+Good to know:
+
+- ACE keeps none of your mail. It reads it when you ask and shows you its own summary in Thread. The assistant sees
+  names, never addresses; numbers, emails, links and one-time codes are hidden from it.
+- Gmail works only while the iPhone is in use: there is no mail in the morning notification.
+- Before you ever delete ACE from the iPhone, open Settings in ACE and tap **Disconnect** under Gmail first. The
+  sign-in is kept in the iPhone's secure storage (the Keychain), which outlives the app. The other way to cut the
+  connection is in your Google account (myaccount.google.com): **Security**, then **Third-party apps and services**
+  (Google also calls it "Your connections to third-party apps and services"), ACE, and remove its access.
+- Connect Gmail again if you change your Google password, remove ACE in your Google account, or do not use ACE for six
+  months.
+
+Tell the orchestrator: "ACE listed my mail and my reply arrived in the right conversation", or the step and the
+sentence that stopped you.
+
+---
+
+## 8. WhatsApp
+
+What works, and what cannot, said first:
+
+- ACE cannot read your WhatsApp by itself, and it never sends a WhatsApp message in your name. WhatsApp offers no way
+  for any app to read a personal account, and the iPhone shows one app nothing of another app's messages. Unofficial
+  tools that link a second "device" to your number are not used: they break WhatsApp's terms, and WhatsApp bans
+  numbers for them.
+- What ACE does: (1) the one-tap send from Stage 7: a card's **WhatsApp** button opens WhatsApp with the person and the
+  text filled in, and you press send there; (2) **Share to ACE** for a chat you choose: ACE reads it and files what
+  needs you.
+
+**A whole chat (Export Chat).**
+
+1. In WhatsApp open the chat. Tap the person's or group's name at the top.
+2. Scroll down and tap **Export Chat**.
+3. Choose **Without Media** (smaller and quicker) or **Attach Media**. ACE reads only the messages either way; photos,
+   voice notes and files show as "[media]".
+4. In the share sheet tap **ACE** (if it is not in the row, tap **More** and switch ACE on).
+5. ACE's sheet shows the chat's name, "(count) messages, last on (day)" and "ACE reads the last (n) messages and files
+   what needs you. Numbers, emails and links are hidden from the assistant." Tap **Let ACE read it**.
+6. It says **Saved. ACE reads it the next time you open it.** Tap **Done**.
+7. Open ACE. Thread shows your line "Read this chat and file what needs me." with "[Shared: (name), (n) lines]" under
+   it, and ACE files what needs you (in Later). The chat itself is not stored by ACE; it is deleted from the iPhone's
+   hand-over file once ACE has read it.
+
+**A few messages.** In the chat, touch and hold a message, tap **Select** (or **More…**), tick the messages you want,
+and tap the share button. Choose **ACE**. If ACE recognises them as a chat it offers **Let ACE read it** as above; a
+longer piece of text shows "Add puts this line in Later. ACE can also read all of it and file what needs you.
+Numbers, emails and links are hidden from the assistant." with **Let ACE read it** and **Add to ACE**; a short one
+shows **Add to ACE** ("ACE puts it in Later."). What WhatsApp hands over for selected messages is something only your
+iPhone shows; if ACE is not offered there, use Export Chat.
+
+If it does not work:
+
+- **ACE could not read that file.**: tell the orchestrator, and say whether you chose Without Media or Attach Media.
+- **Share to ACE is off in this build.**: it is the App Group from step 1; tell the orchestrator.
+- ACE is not in the share sheet at all: tap **More** at the end of the row and switch ACE on.
+- After opening ACE nothing appears in Thread: open ACE once more after a minute (it reads the chat after it has
+  loaded your day). If it still does not appear, tell the orchestrator.
+
+Tell the orchestrator: "a WhatsApp chat was filed", or what ACE showed.
+
+---
+
 ## When you are done
 
 Tell the orchestrator one of these:
 
-- "It runs": a spoken sentence was filed and answered aloud on your ChatGPT plan.
+- "It runs": a spoken sentence was filed and answered aloud on your ChatGPT plan, ACE listed your waiting mail, one
+  reply you sent from ACE arrived in the right conversation, and a shared WhatsApp chat was filed.
 - Or the number of the step that stopped you and the sentence ACE showed (or a photo of the screen).
+
+Never send the orchestrator a password, a code from Google or anything Google calls a secret. The only thing you hand
+back from Google is the Client ID.
