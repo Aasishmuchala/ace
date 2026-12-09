@@ -9,10 +9,49 @@ public struct DeviceCardNotes: Sendable, Equatable {
         var button: String
     }
 
+    /// A card that wrote, as kept between app runs (a small list in the app's store; this type holds no defaults).
+    public struct WrittenCard: Codable, Sendable, Hashable {
+        public var message: String
+        public var button: String
+        public var note: String?
+
+        public init(message: String, button: String, note: String?) {
+            self.message = message
+            self.button = button
+            self.note = note
+        }
+    }
+
+    /// How many written cards are kept; beyond it the oldest are dropped (and stop being written).
+    public static let keptLimit = 200
+
     private var notes: [Card: String] = [:]
     private var written: Set<Card> = []
+    /// The written cards, oldest first, at most `keptLimit`.
+    public private(set) var kept: [WrittenCard] = []
 
     public init() {}
+
+    /// The cards read at launch: each is written and shows its kept sentence. Repeats count once; beyond
+    /// `keptLimit` the last ones are kept.
+    public init(kept cards: [WrittenCard]) {
+        for card in cards { keep(card) }
+    }
+
+    private mutating func keep(_ card: WrittenCard) {
+        let key = Card(message: card.message, button: card.button)
+        if let index = kept.firstIndex(where: { $0.message == card.message && $0.button == card.button }) {
+            kept[index].note = card.note
+        } else {
+            kept.append(card)
+        }
+        written.insert(key)
+        notes[key] = card.note
+        while kept.count > Self.keptLimit {
+            let dropped = kept.removeFirst()
+            written.remove(Card(message: dropped.message, button: dropped.button))
+        }
+    }
 
     /// The sentence under that card (contract 4.16), nil when it has none.
     public func note(message: String, button: String) -> String? {
@@ -32,7 +71,8 @@ public struct DeviceCardNotes: Sendable, Equatable {
         notes[card] = outcome.note
         guard outcome.done else { return }
         switch action {
-        case .reminder, .calendarBlock: written.insert(card)
+        case .reminder, .calendarBlock:
+            keep(WrittenCard(message: message, button: button, note: outcome.note))
         case .mail, .message, .call, .map, .shortcut: break
         }
     }

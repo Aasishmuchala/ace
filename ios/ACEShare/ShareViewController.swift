@@ -4,9 +4,11 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Share to ACE. Takes one text or one web link from another app, shows the line `ShareText.title` makes, and on
-/// "Add to ACE" appends it to `inbox.jsonl` in the App Group; the app files it on its next open. It makes no
-/// network call, reads no stored secret and holds no token. Without the App Group it says it is off.
+/// Share to ACE. Takes one text, one web link or one file from another app and asks `ShareOffer.decide` what to offer:
+/// a short text or a link becomes one line for Later ("Add to ACE"); a WhatsApp chat (its exported zip, a `.txt` or
+/// the pasted messages) or a long text can be handed to the assistant ("Let ACE read it"). Either way it appends one
+/// line to `inbox.jsonl` in the App Group and the app takes it on its next open. It makes no network call, reads no
+/// stored secret and holds no token. Without the App Group it says it is off.
 final class ShareViewController: UIViewController {
     private let model = ShareModel()
 
@@ -39,9 +41,16 @@ final class ShareViewController: UIViewController {
 final class ShareModel {
     enum Phase: Equatable {
         case loading
+        /// One line for Later.
         case ready(String)
+        /// A chat: whose (the title), how many messages, the last day, and how many lines ACE would read.
+        case chat(title: String, text: String, count: Int, lastDay: String, lines: Int)
+        /// A long text: one line for Later, or the whole text for the assistant.
+        case longText(title: String, text: String)
+        case unreadable
         case nothing
         case saved
+        case savedForReading
         case failed
         case off
     }
@@ -57,11 +66,18 @@ final class ShareModel {
         }
         var text: String?
         var url: URL?
+        var files: [NSItemProvider] = []
         for item in items {
             for provider in item.attachments ?? [] {
-                if url == nil, provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-                    if let found = await Self.loadURL(provider), ["http", "https"].contains(found.scheme?.lowercased()) {
-                        url = found
+                if Self.isFile(provider) {
+                    files.append(provider)
+                } else if url == nil, provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                    if let found = await Self.loadURL(provider) {
+                        if ["http", "https"].contains(found.scheme?.lowercased()) {
+                            url = found
+                        } else if found.isFileURL {
+                            files.append(provider)
+                        }
                     }
                 } else if text == nil, provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                     text = await Self.loadText(provider)
@@ -69,20 +85,112 @@ final class ShareModel {
             }
             if text == nil, let content = item.attributedContentText?.string, !content.isEmpty { text = content }
         }
-        if let title = ShareText.title(text: text, url: url) {
-            phase = .ready(title)
+        if let file = files.first {
+            show(await Self.decideFile(file, text: text))
+        } else if url != nil {
+            // A link (with or without words) is one line for Later, as before.
+            if let title = ShareText.title(text: text, url: url) {
+                phase = .ready(title)
+            } else {
+                phase = .nothing
+            }
+        } else if text != nil {
+            show(ShareOffer.decide(text: text, fileName: nil, fileData: nil))
         } else {
             phase = .nothing
         }
     }
 
+    private func show(_ offer: ShareOffer) {
+        switch offer {
+        case .chat(let title, let text, let count, let lastDay):
+            let lines = text.split(whereSeparator: \.isNewline).count
+            phase = .chat(title: title, text: text, count: count, lastDay: Self.dayLabel(lastDay), lines: lines)
+        case .longText(let title, let text):
+            phase = .longText(title: title, text: text)
+        case .item(let title):
+            phase = .ready(title)
+        case .unreadable:
+            phase = .unreadable
+        }
+    }
+
+    /// "Add to ACE": one line for Later.
     func add() {
-        guard case .ready(let title) = phase, let inbox else { return }
+        let title: String
+        switch phase {
+        case .ready(let t), .longText(let t, _): title = t
+        default: return
+        }
+        guard let inbox else { return }
         do {
             try inbox.append(title: title, now: Date())
             phase = .saved
         } catch {
             phase = .failed
+        }
+    }
+
+    /// "Let ACE read it": the chat or text waits in the inbox until the app sends it in one assistant turn.
+    func read() {
+        guard let inbox else { return }
+        do {
+            switch phase {
+            case .chat(let title, let text, _, _, _):
+                try inbox.append(chat: title, text: text, from: .whatsapp, now: Date())
+            case .longText(let title, let text):
+                try inbox.append(chat: title, text: text, from: .text, now: Date())
+            default:
+                return
+            }
+            phase = .savedForReading
+        } catch {
+            phase = .failed
+        }
+    }
+
+    /// "8 Dec 2026".
+    static func dayLabel(_ day: WhatsAppExport.Day) -> String {
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let month = (1...12).contains(day.month) ? months[day.month - 1] : "?"
+        return "\(day.day) \(month) \(day.year)"
+    }
+
+    /// A shared file (a zip, a `.txt`, or anything else), as opposed to text or a web link.
+    private static func isFile(_ provider: NSItemProvider) -> Bool {
+        if provider.hasItemConformingToTypeIdentifier(UTType.zip.identifier) { return true }
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) { return true }
+        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+            return provider.suggestedName?.lowercased().hasSuffix(".txt") == true
+        }
+        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) { return false }
+        return provider.hasItemConformingToTypeIdentifier(UTType.data.identifier)
+    }
+
+    /// Reads the file the system hands over and decides on it while the copy still exists. The file is mapped, not
+    /// loaded, so a large export with media does not fill the extension's memory; only `_chat.txt` is unpacked.
+    /// A file that is neither a zip nor text is not read at all: it is unreadable, unless words came with it.
+    private static func decideFile(_ provider: NSItemProvider, text: String?) async -> ShareOffer {
+        let suggested = provider.suggestedName
+        guard let type = [UTType.zip, UTType.plainText]
+            .first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) else {
+            return ShareOffer.decide(text: text, fileName: suggested, fileData: Data([0]))
+        }
+        return await withCheckedContinuation { continuation in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                var name = suggested
+                var data = Data()
+                if let url {
+                    if name?.isEmpty ?? true { name = url.lastPathComponent }
+                    // A file that cannot be read stays empty: decide falls back to the words that came with it.
+                    data = (try? Data(contentsOf: url, options: .alwaysMapped)) ?? Data()
+                }
+                // A text file is read as text only under a `.txt` name (ShareOffer); give it one when it has none.
+                if type == .plainText, !(name?.lowercased().hasSuffix(".txt") ?? false) {
+                    name = (name ?? "Shared chat") + ".txt"
+                }
+                continuation.resume(returning: ShareOffer.decide(text: text, fileName: name, fileData: data))
+            }
         }
     }
 
@@ -99,7 +207,8 @@ final class ShareModel {
     }
 }
 
-/// The sheet: slate ground, one card with the line to file, "Add to ACE" and "Cancel".
+/// The sheet: slate ground, one card with what was found and its buttons: "Add to ACE" for a line, "Let ACE read it"
+/// for a chat or a long text (contract 4.26), "Cancel".
 struct ShareSheet: View {
     let model: ShareModel
 
@@ -148,11 +257,62 @@ struct ShareSheet: View {
                         .buttonStyle(ShareOutlineStyle())
                         .accessibilityIdentifier("share.cancel")
                 }
+            case .chat(let title, _, let count, let lastDay, let lines):
+                Text(title)
+                    .textStyle(ShareStyle.title)
+                    .foregroundStyle(ACEColor.ivory)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("share.title")
+                Text("\(count) messages, last on \(lastDay)")
+                    .textStyle(ACEType.body)
+                    .foregroundStyle(ACEColor.secondary)
+                    .accessibilityIdentifier("share.count")
+                Text("ACE reads the last \(lines) messages and files what needs you. Numbers, emails and links are hidden from the assistant.")
+                    .textStyle(ACEType.detail)
+                    .foregroundStyle(ACEColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("share.detail")
+                HStack(spacing: 10) {
+                    Button("Let ACE read it") { model.read() }
+                        .buttonStyle(SharePrimaryStyle())
+                        .accessibilityIdentifier("share.read")
+                    Button("Cancel") { model.close(false) }
+                        .buttonStyle(ShareOutlineStyle())
+                        .accessibilityIdentifier("share.cancel")
+                }
+            case .longText(let title, _):
+                Text(title)
+                    .textStyle(ShareStyle.title)
+                    .foregroundStyle(ACEColor.ivory)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("share.title")
+                Text("Add puts this line in Later. ACE can also read all of it and file what needs you. Numbers, emails and links are hidden from the assistant.")
+                    .textStyle(ACEType.detail)
+                    .foregroundStyle(ACEColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("share.detail")
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button("Let ACE read it") { model.read() }
+                            .buttonStyle(SharePrimaryStyle())
+                            .accessibilityIdentifier("share.read")
+                        Button("Add to ACE") { model.add() }
+                            .buttonStyle(ShareOutlineStyle())
+                            .accessibilityIdentifier("share.add")
+                    }
+                    Button("Cancel") { model.close(false) }
+                        .buttonStyle(ShareOutlineStyle())
+                        .accessibilityIdentifier("share.cancel")
+                }
             case .saved:
                 note("Saved. ACE files it the next time you open it.")
-                Button("Done") { model.close(true) }
-                    .buttonStyle(SharePrimaryStyle())
-                    .accessibilityIdentifier("share.done")
+                doneButton
+            case .savedForReading:
+                note("Saved. ACE reads it the next time you open it.")
+                doneButton
+            case .unreadable:
+                note("ACE could not read that file.")
+                closeButton
             case .nothing:
                 note("Nothing to add here. Share some text or a link.")
                 closeButton
@@ -182,6 +342,12 @@ struct ShareSheet: View {
             .foregroundStyle(ACEColor.ivory)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("share.note")
+    }
+
+    private var doneButton: some View {
+        Button("Done") { model.close(true) }
+            .buttonStyle(SharePrimaryStyle())
+            .accessibilityIdentifier("share.done")
     }
 
     private var closeButton: some View {

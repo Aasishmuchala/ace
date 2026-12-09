@@ -7,8 +7,10 @@ import WidgetKit
 /// Called once from `ACEApp` when the app starts, with the one model. Keeps the App Group in step with the app
 /// (Decision 25, contract 4.16):
 /// - after every state load (`ACEDidLoadState`): writes `snapshot.json` for the widget and reloads its timelines;
-///   then drains `inbox.jsonl` (Share to ACE) and files each entry as `add_item {kind:"do", title}`; an entry whose
-///   call fails is appended back for the next load;
+///   then drains `inbox.jsonl` (Share to ACE): an `item` entry is filed as `add_item {kind:"do", title}`; a
+///   `whatsapp` or `text` entry (a chat or long text he let ACE read) becomes one assistant turn through
+///   `AppModel.sendShared`, one at a time, once the load has finished (contract 4.24, 4.26). An entry whose call or
+///   turn fails is appended back once, for the next load; a sent chat is gone from the file;
 /// - when the session ends: deletes `snapshot.json`.
 /// The group is reached only through `ShareInbox.shared` (nil when the build has no App Group): then nothing is
 /// written and the widget and Share to ACE show their "off" faces. No token, key or session is ever written there.
@@ -60,19 +62,88 @@ enum AppHooks {
         guard let entries = try? inbox.drain(), !entries.isEmpty else { return }
         var filed = false
         for entry in entries {
-            let title = String(entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                .prefix(AddToACEIntent.maxTitle))
-            guard !title.isEmpty else { continue }
-            do {
-                let response = try await model.api.action(
-                    OpCall(op: "add_item", args: ["kind": .string("do"), "title": .string(title)]))
-                model.apply(response.state)
-                filed = true
-            } catch {
-                try? inbox.append(title: entry.title, now: entry.createdAt)
+            switch entry.kind {
+            case .item:
+                if await fileItem(entry, model: model, inbox: inbox) { filed = true }
+            case .whatsapp, .text:
+                await readShared(entry, model: model, inbox: inbox)
             }
         }
         if filed, model.session.isSignedIn, let state = model.state { writeSnapshot(state) }
+    }
+
+    /// One line from the share sheet, filed in Later. Appended back when the call fails.
+    private static func fileItem(_ entry: ShareInbox.Entry, model: AppModel, inbox: ShareInbox) async -> Bool {
+        let title = String(entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(AddToACEIntent.maxTitle))
+        guard !title.isEmpty else { return false }
+        do {
+            let response = try await model.api.action(
+                OpCall(op: "add_item", args: ["kind": .string("do"), "title": .string(title)]))
+            model.apply(response.state)
+            return true
+        } catch {
+            try? inbox.append(title: entry.title, now: entry.createdAt)
+            return false
+        }
+    }
+
+    /// The turn's words for a shared chat or text (contract 4.26).
+    static func sharedPrompt(_ from: SharedText.From) -> String {
+        switch from {
+        case .whatsapp: "Read this chat and file what needs me."
+        case .text: "Read this and file what needs me."
+        }
+    }
+
+    /// A chat or long text he let ACE read: one assistant turn, after the load in progress has finished. When the
+    /// turn fails the entry goes back into the inbox once (its own time kept, so the 7-day limit still counts from
+    /// the day he shared it). An entry the server could never take (no text) is dropped.
+    private static func readShared(_ entry: ShareInbox.Entry, model: AppModel, inbox: ShareInbox) async {
+        let from: SharedText.From = entry.kind == .text ? .text : .whatsapp
+        guard let shared = sharedText(entry, from: from) else { return }
+        await waitForLoad(model)
+        guard model.session.isSignedIn else {
+            try? inbox.append(chat: entry.title, text: entry.text ?? "", from: entry.kind, now: entry.createdAt)
+            return
+        }
+        if await model.sendShared(shared, text: sharedPrompt(from)) { return }
+        try? inbox.append(chat: entry.title, text: entry.text ?? "", from: entry.kind, now: entry.createdAt)
+    }
+
+    /// The entry as the server takes it (contract 4.24): a title of 1 to 80 UTF-16 units ("Shared chat" when blank)
+    /// and a text of 1 to 12000, keeping the newest lines when it is longer. Nil when there is no text.
+    static func sharedText(_ entry: ShareInbox.Entry, from: SharedText.From) -> SharedText? {
+        var title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { title = from == .whatsapp ? "Shared chat" : "Shared text" }
+        while title.utf16.count > SharedText.titleLimit { title.removeLast() }
+        var text = (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.utf16.count > SharedText.textLimit {
+            if let cut = text.firstIndex(where: \.isNewline) {
+                text = String(text[text.index(after: cut)...])
+            } else {
+                // One line longer than the limit: keep its end, starting on a whole character.
+                let excess = text.utf16.count - SharedText.textLimit
+                let i = text.utf16.index(text.utf16.startIndex, offsetBy: excess)
+                let around = text.rangeOfComposedCharacterSequence(at: i)
+                text = String(text[(around.lowerBound == i ? i : around.upperBound)...])
+            }
+        }
+        let shared = SharedText(from: from, title: title, text: text)
+        return shared.isValid ? shared : nil
+    }
+
+    /// Returns once no load is running, so a shared turn never races the thread's own refresh.
+    private static func waitForLoad(_ model: AppModel) async {
+        while model.isLoading {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                withObservationTracking {
+                    _ = model.isLoading
+                } onChange: {
+                    done.resume()
+                }
+            }
+        }
     }
 
     // MARK: Sign-out
@@ -102,11 +173,20 @@ enum AppHooks {
 
     #if DEBUG
     /// `-ACEShareSeed <text>`: one inbox entry at launch, as if shared from another app (the drain test).
+    /// `-ACEShareChatSeed <title>|<text>`: one `whatsapp` entry, as if "Let ACE read it" had been tapped on a chat.
+    /// A launch argument does not keep its line breaks, so the two characters `\n` in the text stand for one.
     private static func seedShareInbox() {
         let args = ProcessInfo.processInfo.arguments
-        guard let i = args.firstIndex(of: "-ACEShareSeed"), i + 1 < args.count, let inbox = ShareInbox.shared
-        else { return }
-        try? inbox.append(title: args[i + 1], now: Date())
+        guard let inbox = ShareInbox.shared else { return }
+        if let i = args.firstIndex(of: "-ACEShareSeed"), i + 1 < args.count {
+            try? inbox.append(title: args[i + 1], now: Date())
+        }
+        if let i = args.firstIndex(of: "-ACEShareChatSeed"), i + 1 < args.count,
+           let bar = args[i + 1].firstIndex(of: "|") {
+            let value = args[i + 1]
+            let text = String(value[value.index(after: bar)...]).replacingOccurrences(of: "\\n", with: "\n")
+            try? inbox.append(chat: String(value[..<bar]), text: text, from: .whatsapp, now: Date())
+        }
     }
     #endif
 }
