@@ -45,18 +45,47 @@ describe('mask', () => {
   });
 });
 
+/**
+ * The quickest of up to five runs, in ms. A busy machine (other builds, a laptop that slept) only ever adds time
+ * to a run, so the quickest is the nearest to what the code costs. Stops once a run is under `enough`, and after
+ * three seconds in all, so a mask that has gone slow fails soon instead of being run five times.
+ */
+function quickest(run: () => void, enough = 0): number {
+  const start = performance.now();
+  let best = Infinity;
+  for (let i = 0; i < 5 && best >= enough && performance.now() - start < 3000; i++) {
+    const t = performance.now();
+    run();
+    best = Math.min(best, performance.now() - t);
+  }
+  return best;
+}
+
+/**
+ * What a long note may take: 250 ms on a quiet machine. The patterns only ever see the first 2,000 characters, so
+ * a note of that length is the most the mask can cost; on a machine too busy to do that in 8 ms the limit grows
+ * with it (30 times that note). A mask that ran over the whole note would take 10,000 times as long for 100 times
+ * the length (the email pattern rescans a run of letters from every start), far past either limit.
+ */
+function limit(): number {
+  const cut = 'a'.repeat(2_000);
+  return Math.max(250, 30 * quickest(() => line(cut)));
+}
+
 describe('line', () => {
   it('a 200,000-letter note with no @ comes back well under a second', () => {
-    const t = performance.now();
-    const out = line('a'.repeat(200_000));
-    expect(performance.now() - t).toBeLessThan(250);
-    expect(out).toBe(`${'a'.repeat(119)}…`);
+    const note = 'a'.repeat(200_000);
+    expect(line(note)).toBe(`${'a'.repeat(119)}…`);
+    const most = limit();
+    expect(quickest(() => line(note), most)).toBeLessThan(most);
   });
   it('a long run of digits and separators is just as quick', () => {
-    const t = performance.now();
-    expect(line('9 '.repeat(100_000))).toBe('[phone]');
-    expect(line(`${'a.'.repeat(100_000)}@x`).length).toBe(120);
-    expect(performance.now() - t).toBeLessThan(250);
+    const digits = '9 '.repeat(100_000);
+    const dotted = `${'a.'.repeat(100_000)}@x`;
+    expect(line(digits)).toBe('[phone]');
+    expect(line(dotted).length).toBe(120);
+    const most = limit();
+    expect(quickest(() => { line(digits); line(dotted); }, most)).toBeLessThan(most);
   });
   it('masks before the clip: a contact across character 120 is masked, not cut', () => {
     const out = line(`${'x'.repeat(110)} priya@banyan.example and +91 98450 00000 ${'y'.repeat(3000)}`);
