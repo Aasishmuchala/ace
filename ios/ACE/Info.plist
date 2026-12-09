@@ -48,7 +48,7 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>ACE turns what you say into text on this iPhone.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>ACE reads today's meeting times to show how much free time you have. Titles stay on this iPhone.</string>
+	<string>ACE reads today's meeting times to show how much free time you have, and adds a block to your calendar only when you tap Add to calendar. Titles stay on this iPhone.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>ACE adds a reminder only when you tap Add reminder.</string>
 	<key>NSCameraUsageDescription</key>

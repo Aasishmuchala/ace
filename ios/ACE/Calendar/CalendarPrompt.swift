@@ -2,7 +2,7 @@ import UIKit
 
 /// The one line ACE says before the system asks for calendar access.
 enum CalendarPrompt {
-    static let line = "ACE reads meeting times only, to show your free time."
+    static let line = "ACE reads meeting times to show your free time. It adds a block only when you tap."
 
     /// A plain alert with one "Continue" button from the key window. Returns when it is dismissed, or at once
     /// if there is no window to show it in.
