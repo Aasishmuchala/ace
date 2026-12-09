@@ -507,7 +507,7 @@ final class MailReplyTests: XCTestCase {
         field.typeText(words)
         let send = app.buttons["thread.send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
-        send.tap()
+        send.tapWhenReady()
         let review = app.buttons["button.\(cardID(thread, text))"]
         XCTAssertTrue(review.waitForExistence(timeout: 30), "no Review reply card for \(thread)")
         XCTAssertEqual(review.label, "Review reply")
