@@ -325,6 +325,40 @@ final class MailReplyTests: XCTestCase {
         XCTAssertEqual(count(log, "drafts"), 1)
     }
 
+    // MARK: (6b) A tap while the send is in flight does nothing
+
+    /// The double tap above can land after a fast send has finished, so it does not show the guard by itself. Here
+    /// the stand-in holds the send, and the server gives up after four seconds: a second tap at the Send button's
+    /// place lands while `mailSend` is in flight. XCUITest sends a tap to a point whether or not the button there
+    /// is on, so the tap reaches whatever would take it.
+    func testTapWhileSendingDoesNothing() async throws {
+        let words = "Thanks Arun. On it."
+        let app = try await launchLive()
+        askForReply(app, "reply to the first mail: \(words)", thread: Self.t1, text: words).tap()
+        waitForThread(app, to: Self.arun)
+
+        try await mode("slowsend")
+        let send = app.buttons["mail.reply.send"]
+        let place = send.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        send.tap()
+        // Let the draft be made and the send go out; it is then held for four seconds.
+        try await Task.sleep(for: .milliseconds(900))
+        let before = try await googleLog()
+        XCTAssertEqual(count(before, "sends"), 1, "the send is in flight")
+        place.tap()
+        XCTAssertNotEqual(noteText(app), Self.unreachable,
+                          "the second tap came after the server's answer, so this run shows nothing: run it again")
+        XCTAssertTrue(waitForNote(app, Self.unreachable, timeout: 40), "note: \(noteText(app))")
+
+        // Nothing at all reached Gmail for the second tap. Once the first send is with Gmail the server refuses a
+        // second draft for the card (`mail_moved`) after reading the thread, so that read is what would show.
+        let log = try await googleLog()
+        XCTAssertEqual(count(log, "gets"), count(before, "gets"), "no Gmail call for a tap during a send")
+        XCTAssertEqual(count(log, "drafts"), 1, "one draft, whatever was tapped during the send")
+        XCTAssertEqual(count(log, "sends"), 1, "one send")
+        XCTAssertEqual(count(log, "direct_sends"), 0)
+    }
+
     // MARK: (7) Fixture mode: the sheet works with no server
 
     func testFixtureSheetSends() {
@@ -449,9 +483,13 @@ final class MailReplyTests: XCTestCase {
         return wait(note, "label", "==", sentence, timeout: timeout)
     }
 
-    /// Taps the switch itself (the right end of the toggle row).
+    /// Taps the switch itself (the right end of the toggle row). A tap that lands while the sheet is still settling
+    /// is lost on a busy machine, so a tap that changed nothing within three seconds is made once more.
     private func flip(_ toggle: XCUIElement) {
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let before = toggle.value as? String ?? ""
+        let place = toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        place.tap()
+        if !wait(toggle, "value", "!=", before, timeout: 3) { place.tap() }
     }
 
     private func composer(_ app: XCUIApplication) -> XCUIElement {
