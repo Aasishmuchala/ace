@@ -13,6 +13,19 @@
 #
 # Safe to run again: a running server is reused, the build is incremental, the app is reinstalled and relaunched.
 # ACE_SKIP_BUILD=1 reuses the last build.
+#
+# ACE_DEMO=stage7 shows the whole of Stage 7 on the Mac, with no microphone and no OpenAI account:
+#   - also starts the OpenAI stand-in (scripts/openai-standin.mjs) on 127.0.0.1:$ACE_OPENAI_PORT (default 4391)
+#     unless one already answers there; its log: $TMPDIR/ace-openai-<port>.log. It keeps running after this script
+#     ends; stop it with: lsof -ti tcp:<port> -sTCP:LISTEN | xargs kill. Its tokens are made up and open nothing.
+#   - launches ACE on Thread with -ACEOpenAIBase and -ACEChatGPTReset (ChatGPT starts disconnected each time;
+#     Settings, Continue with ChatGPT signs in to the stand-in), the
+#     scripted voice engine (-ACEVoiceMode fake: tap Talk, and ACE "hears" one sentence of $ACE_VOICE_SCRIPT per
+#     turn, sentences split by "|"; default "remind me to call the bank|Add reminder|What is waiting?") and the
+#     device recorders (-ACEDeviceFake: "Add reminder" and the other card buttons succeed without the real apps).
+# Only Debug builds read these switches; the build this script makes is a Debug build.
+#
+# Ports: only ACE_PORT and ACE_OPENAI_PORT are called; nothing is ever stopped.
 set -eu
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 
@@ -26,6 +39,15 @@ derived="$ios/DerivedData"
 app="$derived/Build/Products/Debug-iphonesimulator/ACE.app"
 bundle_id="com.aasish.ace"
 log="${TMPDIR:-/tmp}/ace-dev-$port.log"
+demo="${ACE_DEMO:-}"
+openai_port="${ACE_OPENAI_PORT:-4391}"
+openai_url="http://127.0.0.1:$openai_port"
+openai_log="${TMPDIR:-/tmp}/ace-openai-$openai_port.log"
+voice_script="${ACE_VOICE_SCRIPT:-remind me to call the bank|Add reminder|What is waiting?}"
+case "$demo" in
+  ""|stage7) ;;
+  *) echo "demo: ACE_DEMO is \"$demo\"; leave it unset or use stage7" >&2; exit 2 ;;
+esac
 
 say() { echo "demo: $*"; }
 
@@ -53,6 +75,23 @@ else
     sleep 1
   done
   say "server up"
+fi
+
+# 1b. Stage 7: the OpenAI stand-in.
+if [ "$demo" = "stage7" ]; then
+  if curl -sf "$openai_url/__log" >/dev/null 2>&1; then
+    say "OpenAI stand-in already answering on $openai_url"
+  else
+    say "starting the OpenAI stand-in on $openai_url (log: $openai_log)"
+    PORT="$openai_port" nohup node "$root/scripts/openai-standin.mjs" >"$openai_log" 2>&1 </dev/null &
+    i=0
+    until curl -sf "$openai_url/__log" >/dev/null 2>&1; do
+      i=$((i + 1))
+      if [ "$i" -gt 30 ]; then echo "demo: the stand-in did not answer on $openai_url in 30 s (see $openai_log)" >&2; exit 1; fi
+      sleep 1
+    done
+    say "stand-in up"
+  fi
 fi
 
 # 2. Build, boot, open the window.
@@ -87,5 +126,13 @@ fi
 xcrun simctl install "$udid" "$app"
 set -- -ACEBaseURL "$url" -ACENoCalendar
 [ "$now" = "off" ] || set -- "$@" -ACENow "$now"
+if [ "$demo" = "stage7" ]; then
+  set -- "$@" -ACEScreen thread -ACEOpenAIBase "$openai_url" -ACEChatGPTReset -ACEVoiceMode fake -ACEVoiceScript "$voice_script" \
+    -ACEDeviceFake
+fi
 xcrun simctl launch --terminate-running-process "$udid" "$bundle_id" "$@" >/dev/null
 say "ACE is running on $sim against $url"
+if [ "$demo" = "stage7" ]; then
+  say "stage 7: Settings (tap ACE at the top), Continue with ChatGPT signs in to the stand-in on $openai_url;"
+  say "stage 7: in Thread tap Talk; ACE hears, in turn: $voice_script"
+fi

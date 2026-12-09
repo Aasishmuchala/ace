@@ -11,6 +11,14 @@
 # "brief desk" is taken by the UI test DeskTests/testScreenshot, which scrolls Brief so the desk card (the last
 # card, below the fold at rest) shows under the rows card.
 #
+# Stage 7 (always on bundled fixtures; [fixture] is ignored):
+#   voice    voice mode mid-utterance with the scripted engine (UI test VoiceModeTests/testScreenshot; the words are
+#            $ACE_SHOT_VOICE_SCRIPT, default "Call the bank"): ios/screenshots/voice.png
+#   chatgpt  Settings with the ChatGPT section (UI test StageSevenTests/testScreenshotChatGPT): "Continue with
+#            ChatGPT"; with ACE_OPENAI_STANDIN=http://127.0.0.1:<port> (a running scripts/openai-standin.mjs) it
+#            signs in to the stand-in first and shows the connected face: ios/screenshots/chatgpt.png
+#   device   Thread on the device fixture, its cards at the bottom: ios/screenshots/device.png
+#
 # ACE_LIVE_URL=<url> shoots against a live server instead of a fixture (the local one from scripts/dev.sh, bearer
 # "dev", design seed): the app gets -ACEBaseURL <url>, -ACENow $ACE_NOW (default 2026-12-07T02:30:00Z, the sample
 # day's 08:00 IST) and -ACENoCalendar, and the file is ios/screenshots/<screen>.live.png.
@@ -29,8 +37,10 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 screen="${1:-}"
 fixture="${2:-design}"
 case "$screen" in
-  brief|thread|today|people|specimen|signin|settings) ;;
-  *) echo "usage: scripts/shots.sh brief|thread|today|people|specimen|signin|settings [fixture]" >&2; exit 2 ;;
+  brief|thread|today|people|specimen|signin|settings|voice|chatgpt) ;;
+  device) screen="thread"; fixture="device" ;;
+  *) echo "usage: scripts/shots.sh brief|thread|today|people|specimen|signin|settings|voice|chatgpt|device [fixture]" >&2
+     exit 2 ;;
 esac
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -58,6 +68,12 @@ if [ "$screen" = "settings" ]; then
   ui_test="ACEUITests/SettingsTests/testScreenshot"
 elif [ "$screen" = "brief" ] && [ "$fixture" = "desk" ] && [ -z "${ACE_LIVE_URL:-}" ]; then
   ui_test="ACEUITests/DeskTests/testScreenshot"
+elif [ "$screen" = "voice" ]; then
+  out="$ios/screenshots/voice.png"
+  ui_test="ACEUITests/VoiceModeTests/testScreenshot"
+elif [ "$screen" = "chatgpt" ]; then
+  out="$ios/screenshots/chatgpt.png"
+  ui_test="ACEUITests/StageSevenTests/testScreenshotChatGPT"
 fi
 if [ -n "$ui_test" ]; then
   rm -f "$out"
@@ -66,7 +82,9 @@ if [ -n "$ui_test" ]; then
   xcrun simctl status_bar "$udid" override --time "9:41" --batteryState charged --batteryLevel 100 \
     --cellularBars 4 --wifiBars 3 >/dev/null 2>&1 || true
   (cd "$ios" && xcodegen generate --quiet)
-  TEST_RUNNER_ACE_SHOT_OUT="$out" xcodebuild -project "$ios/ACE.xcodeproj" -scheme ACE -configuration Debug \
+  TEST_RUNNER_ACE_SHOT_OUT="$out" TEST_RUNNER_ACE_SHOT_VOICE_SCRIPT="${ACE_SHOT_VOICE_SCRIPT:-Call the bank}" \
+  TEST_RUNNER_ACE_OPENAI_STANDIN="${ACE_OPENAI_STANDIN:-}" \
+    xcodebuild -project "$ios/ACE.xcodeproj" -scheme ACE -configuration Debug \
     -destination "id=$udid" -derivedDataPath "$derived" test \
     -only-testing:"$ui_test" -quiet >/dev/null
   [ -s "$out" ] || { echo "Screenshot failed: $out" >&2; exit 1; }
@@ -88,6 +106,8 @@ xcrun simctl status_bar "$udid" override --time "9:41" --batteryState charged --
 xcrun simctl install "$udid" "$app"
 
 live="${ACE_LIVE_URL:-}"
+device_shot=0
+if [ "$screen" = "thread" ] && [ "$fixture" = "device" ]; then device_shot=1; live=""; fi
 if [ "$screen" = "specimen" ]; then
   set -- -ACESpecimen YES -ACEFixture "$fixture"
 elif [ "$screen" = "signin" ]; then
@@ -101,7 +121,8 @@ fi
 xcrun simctl launch --terminate-running-process "$udid" "$bundle_id" "$@" >/dev/null
 
 mkdir -p "$ios/screenshots"
-if [ -n "$live" ] && [ "$screen" != "specimen" ]; then out="$ios/screenshots/$screen.live.png"
+if [ "$device_shot" = 1 ]; then out="$ios/screenshots/device.png"
+elif [ -n "$live" ] && [ "$screen" != "specimen" ]; then out="$ios/screenshots/$screen.live.png"
 elif [ "$fixture" = "design" ]; then out="$ios/screenshots/$screen.png"
 else out="$ios/screenshots/$screen.$fixture.png"; fi
 
