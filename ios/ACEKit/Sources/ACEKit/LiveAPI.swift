@@ -4,6 +4,7 @@ import Foundation
 /// The bearer comes from an injected async token provider (the session store), asked on every request.
 /// The Gmail access token he lends (contract 4.18) comes from `mailToken`, which is asked only for the six paths of
 /// `mailTokenPaths` and sent only as the header `x-ace-mail` on them: never on another path, never in a URL.
+/// A redirect is never followed, so no answer can move a request (its headers, its body) to another address.
 public final class LiveAPI: ACEAPI {
     public typealias TokenProvider = @Sendable () async throws -> String
     /// The lent Gmail access token, or nil when Gmail is not connected.
@@ -199,7 +200,7 @@ public final class LiveAPI: ACEAPI {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: req)
+            (data, response) = try await session.data(for: req, delegate: NoRedirects.shared)
         } catch {
             throw ACEAPIError.network("Could not reach ACE.")
         }
@@ -212,5 +213,16 @@ public final class LiveAPI: ACEAPI {
         } catch {
             throw ACEAPIError(status: status, code: "decoding", message: "The answer did not match the contract.")
         }
+    }
+}
+
+/// A redirect answer comes back as it is (a 3xx, read as a server error) instead of being followed: the system
+/// would carry `x-ace-mail` and the body to whatever address the answer names.
+private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    static let shared = NoRedirects()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        nil
     }
 }

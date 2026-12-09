@@ -4,6 +4,7 @@ import {
   createLiveAssistant,
   fence,
   MAIL_SOURCE,
+  MAIL_TOOLS,
   MAX_MAIL_CALLS,
   MAX_OUTSIDE_ADDS,
   newMailTurn,
@@ -14,6 +15,7 @@ import {
   type ToolEnv,
 } from '../../lib/assistant/live';
 import { buildBlocks } from '../../lib/assistant/reply';
+import { TOOLS } from '../../lib/assistant/tools';
 import type { Block } from '../../lib/contract';
 import type { DeskReader } from '../../lib/desk';
 import { createDomain } from '../../lib/domain';
@@ -128,6 +130,24 @@ describe('rule 2: desk tools, changes and device_action in an outside turn are o
     expect([...OUTSIDE_REFUSED].sort()).toEqual(
       ['desk_overview', 'desk_project', 'update_item', 'schedule_item', 'close_item', 'hand_off', 'day_changed', 'set_person_phone', 'device_action'].sort(),
     );
+  });
+
+  // T72: the fence names what it refuses, so a tool added later would run in an outside turn unless it is added
+  // to the nine. This fails for any tool that is neither refused nor one of the five the fence lets through.
+  it('every tool the model is offered is one of the nine, or add_item, find_items or a mail tool', () => {
+    const open = TOOLS.map((t) => t.name).filter((name) => !OUTSIDE_REFUSED.has(name));
+    expect(open.sort()).toEqual(['add_item', 'find_items', ...MAIL_TOOLS].sort());
+    for (const name of OUTSIDE_REFUSED) expect(TOOLS.some((t) => t.name === name), name).toBe(true);
+  });
+
+  it('a name that is not a tool runs nothing in an outside turn', async () => {
+    const { env, store } = await envFor();
+    expect(errorOf(await runTool(env, 'mail_inbox', { query: '' }))).toBeNull();
+    const before = JSON.stringify([await store.listItems(U), await store.listPeople(U)]);
+    for (const name of ['drop_item', 'send_mail', 'mail_send', 'constructor', '__proto__']) {
+      expect(errorOf(await runTool(env, name, ARGS.update_item)), name).toBe('unknown_tool');
+    }
+    expect(JSON.stringify([await store.listItems(U), await store.listPeople(U)])).toBe(before);
   });
 
   it.each([...OUTSIDE_REFUSED])('%s after mail_inbox returned data', async (name) => {
