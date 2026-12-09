@@ -74,6 +74,36 @@ final class ShareChatTests: XCTestCase {
         XCTAssertEqual(laterAgain, laterBefore + 1, "filed exactly once")
     }
 
+    /// A chat with a contact he has not saved: WhatsApp writes the number with no-break spaces inside direction
+    /// marks. The assistant and the stored line see "[number]", never the digits (4.23's fold step, T72).
+    func testChatFromAnUnsavedNumberHidesTheNumber() async throws {
+        let base = try await liveServer()
+        try emptyInbox()
+        try await resetDesignSeed(base)
+        let sharedBefore = try await sharedMessages(base)
+
+        let number = "\u{202A}+91\u{00A0}98123\u{00A0}45678\u{202C}"
+        let seed = number + "|8 Dec 09:22 " + number + ": Invoice 0042 is still open\\n8 Dec 09:23 Ravi: ok"
+        let note = "[Shared: [number], 2 lines]"
+
+        let app = launchLive(base, ["-ACEShareChatSeed", seed])
+        let inbox = app.staticTexts["hooks.inbox"]
+        XCTAssertTrue(inbox.waitForExistence(timeout: 30), "the hooks ran after the load")
+        XCTAssertTrue(wait(inbox, "==", "0"), "inbox: \(inbox.label)")
+
+        let mine = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", note)).firstMatch
+        XCTAssertTrue(mine.waitForExistence(timeout: 20), "his message ends with the shared line and no number")
+        for digits in ["98123", "45678"] {
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", digits)).firstMatch.exists,
+                           "the number is not on screen")
+        }
+
+        let stored = try await sharedMessages(base)
+        XCTAssertEqual(stored.count, sharedBefore.count + 1, "one turn")
+        XCTAssertEqual(stored.last, "Read this chat and file what needs me.\n" + note)
+        XCTAssertFalse(stored.contains { $0.contains("98123") || $0.contains("45678") }, "no digits are stored")
+    }
+
     /// A turn that fails puts the chat back once: one line waits after each failing launch, never two. The next
     /// launch whose turn goes through sends it and empties the inbox.
     func testFailedTurnKeepsTheChatOnce() throws {
