@@ -26,7 +26,7 @@ final class DeviceNoteTests: XCTestCase {
         try await resetDesignSeed(base)
         let app = XCUIApplication()
         app.launchArguments = ["-ACEBaseURL", base.absoluteString, "-ACENow", Self.now, "-ACENoCalendar",
-                               "-ACEScreen", "thread", "-ACEDeviceFake"]
+                               "-ACEScreen", "thread", "-ACEDeviceFake", "-ACEDeviceWrittenReset"]
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["screen.thread"].waitForExistence(timeout: 15))
 
@@ -56,6 +56,63 @@ final class DeviceNoteTests: XCTestCase {
         assertLast(app, "reminder|Send the deck||")
         XCTAssertTrue(wait(notes, count: 2), "the second card has its own sentence")
         XCTAssertFalse(card(cards, 1).isEnabled)
+    }
+
+    /// A card that added its reminder stays off after a restart, with its sentence, until the kept list is reset
+    /// (T53b: `ace.device.written`).
+    func testWrittenCardStaysOffAfterRestart() async throws {
+        let base = try await liveServer()
+        try await resetDesignSeed(base)
+        var app = launchLive(base, reset: true)
+        send(app, "Remind me to call the bank")
+        var cards = app.buttons.matching(identifier: Self.button)
+        XCTAssertTrue(wait(cards, count: 1), "the reminder card")
+        tap(app, card(cards, 0))
+        var notes = app.staticTexts.matching(identifier: Self.note)
+        XCTAssertTrue(wait(notes, count: 1))
+        XCTAssertEqual(notes.firstMatch.label, "Added to Reminders.")
+        XCTAssertFalse(card(cards, 0).isEnabled, "off after the tap")
+        app.terminate()
+
+        app = launchLive(base, reset: false)
+        cards = app.buttons.matching(identifier: Self.button)
+        notes = app.staticTexts.matching(identifier: Self.note)
+        XCTAssertTrue(wait(cards, count: 1), "the card is back after the restart")
+        XCTAssertFalse(card(cards, 0).isEnabled, "still off after the restart")
+        XCTAssertTrue(wait(notes, count: 1), "its sentence is there without a tap")
+        XCTAssertEqual(notes.firstMatch.label, "Added to Reminders.")
+        app.terminate()
+
+        app = launchLive(base, reset: true)
+        cards = app.buttons.matching(identifier: Self.button)
+        notes = app.staticTexts.matching(identifier: Self.note)
+        XCTAssertTrue(wait(cards, count: 1))
+        XCTAssertTrue(card(cards, 0).isEnabled, "reset: the button is live again")
+        XCTAssertEqual(notes.count, 0, "and has no sentence")
+        app.terminate()
+    }
+
+    /// A Shortcut's answer with no Shortcut card pressed draws nothing (T53b). The fake device answers a press
+    /// itself and offers no second link, so "an answer counts once" is covered by the package tests.
+    func testStrayShortcutAnswerDrawsNothing() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ACEFixture", "device", "-ACEScreen", "thread", "-ACEDeviceFake",
+                               "-ACEOpenURL", "ace://x/shortcut/ok?result=stray"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.thread"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["button.device:shortcut:0"].waitForExistence(timeout: 10))
+        let notes = app.staticTexts.matching(identifier: "thread.device.note.device:shortcut:0")
+        XCTAssertFalse(notes.firstMatch.waitForExistence(timeout: 3), "a stray answer drew a sentence")
+        XCTAssertFalse(app.staticTexts["Shortcut finished: stray"].exists)
+    }
+
+    private func launchLive(_ base: URL, reset: Bool) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ACEBaseURL", base.absoluteString, "-ACENow", Self.now, "-ACENoCalendar",
+                               "-ACEScreen", "thread", "-ACEDeviceFake"] + (reset ? ["-ACEDeviceWrittenReset"] : [])
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["screen.thread"].waitForExistence(timeout: 15))
+        return app
     }
 
     // MARK: The screen

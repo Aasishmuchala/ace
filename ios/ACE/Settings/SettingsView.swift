@@ -199,7 +199,7 @@ private struct CalendarSection: View {
 
     static func words(for status: CalendarStatus) -> String {
         switch status {
-        case .authorized: "On. ACE reads meeting times only, to show your free time."
+        case .authorized: "On. ACE reads meeting times to show your free time, and adds a block only when you tap."
         case .denied: "Off. Allow full calendar access for ACE in iPhone Settings to see your free time."
         case .notDetermined: "Not asked yet. ACE asks the next time it loads your day."
         case .unavailable: "Not in use on this build."

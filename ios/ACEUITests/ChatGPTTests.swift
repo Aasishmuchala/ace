@@ -36,10 +36,12 @@ final class ChatGPTTests: XCTestCase {
     }
 
     override func tearDown() {
-        // Leave no ChatGPT record behind for the other test classes.
+        // Leave no ChatGPT record behind for the other test classes. The record is forgotten when the ChatGPT
+        // account is first read, which Thread does (its plan line), so the launch waits for Thread before it ends.
         let app = XCUIApplication()
-        app.launchArguments = ["-ACEFixture", "design", "-ACEChatGPTReset"]
+        app.launchArguments = ["-ACEFixture", "design", "-ACEScreen", "thread", "-ACEChatGPTReset"]
         app.launch()
+        _ = app.descendants(matching: .any)["screen.thread"].waitForExistence(timeout: 15)
         app.terminate()
     }
 
